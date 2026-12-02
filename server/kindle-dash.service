@@ -1,0 +1,12 @@
+[Unit]
+Description=kindle-dash dashboard image server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/kindle-dash/server/server.py --images-dir /var/lib/kindle-dash/images
+Restart=on-failure
+User=nobody
+# nobody may not read a root-only dir; keep /var/lib/kindle-dash world-readable
+[Install]
+WantedBy=multi-user.target

@@ -110,6 +110,13 @@ then: `/etc/init.d/cron restart`.
 
 ## Still to do
 
-- [ ] Write the dashboard renderer: server producing an 800×600 8-bit grayscale `dashboard.png` (weather/calendar/etc. — host platform TBD).
-- [ ] Point `refresh.sh` at the real renderer URL.
+- [x] Basic infrastructure: stdlib-only Python server on the Pi serving a rotating
+  800×600 grayscale `dashboard.png` (`server/server.py`, rotation held 300 s per
+  slide), plus the Kindle-side cron + wget + eips loop (`kindle/refresh.sh`).
+  See the README quickstart.
+- [ ] Weather slide on the server (current temp, day min/max, rain/wind/cloud,
+  multi-day graph).
+- [ ] Calendar slide (today's + next N events, QR code to an add-event page).
+- [x] Point `refresh.sh` at the real renderer URL (same rotation endpoint today;
+  will later point at the rendered weather/calendar slides).
 - [ ] Optionally: make USBNetwork auto-start on boot (`config`: auto mode) so the dashboard survives power cuts without manual toggling.
