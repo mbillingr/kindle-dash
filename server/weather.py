@@ -212,9 +212,10 @@ GREY = 80
 LIGHT_GREY = 150
 LINE = 180
 
-# Top-right square reserved for the upcoming calendar slide (README roadmap 3);
-# weather content stays left of / below it.
-CALENDAR_SIZE = 400
+# Top-right rectangle reserved for the upcoming calendar slide (README
+# roadmap 3); weather content stays left of / below it.
+CALENDAR_W = 500
+CALENDAR_H = 400
 
 
 def _text(draw, xy, s, font, fill=0, anchor=None):
@@ -368,8 +369,8 @@ def render_forecast(fc):
 
     margin = 30
     right = WIDTH - margin
-    calendar_left = WIDTH - CALENDAR_SIZE
-    calendar_bottom = CALENDAR_SIZE
+    calendar_left = WIDTH - CALENDAR_W
+    calendar_bottom = CALENDAR_H
     cur = fc.current()
 
     # ---- top-left column: date, wind, big temp, icon + condition label
@@ -377,7 +378,7 @@ def render_forecast(fc):
     date_s = now_local.strftime("%a, %d.%m. %H:%M")
     _text(
         draw, (margin, 4), date_s,
-        _fitting_font(draw, date_s, 40, calendar_left - margin - 10),
+        _fitting_font(draw, date_s, 30, calendar_left - margin - 10),
         anchor="la",
     )
     if cur and cur["wind"] is not None:
@@ -386,14 +387,14 @@ def render_forecast(fc):
             line += f", Böen {cur['gust']:.0f}"
         _text(
             draw, (margin, 56), line,
-            _fitting_font(draw, line, 40, calendar_left - margin - 10),
+            _fitting_font(draw, line, 30, calendar_left - margin - 10),
             anchor="la",
         )
     if cur:
         temp_s = f"{cur['temp']:.0f}°" if cur["temp"] is not None else "--°"
         _text(
             draw, (margin, 195), temp_s,
-            _fitting_font(draw, temp_s, 220, calendar_left - margin - 10, bold=True),
+            _fitting_font(draw, temp_s, 150, calendar_left - margin - 10, bold=True),
             anchor="lm",
         )
         # icon and condition text side by side to save vertical space
@@ -401,18 +402,18 @@ def render_forecast(fc):
         label = symbol_label(cur["sy"])
         lx = 120
         lw = calendar_left - lx - 10
-        size = 40
+        size = 30
         while size > 12 and draw.textlength(label, font=_font(size)) > lw:
             size -= 2
-        if size >= 34:
+        if size >= 26:
             _text(draw, (lx, 330), label, _font(size), anchor="lm")
         else:
-            lines = _wrap(draw, label, _font(40), lw, 2)
-            ys = (330,) if len(lines) == 1 else (305, 357)
+            lines = _wrap(draw, label, _font(30), lw, 2)
+            ys = (330,) if len(lines) == 1 else (312, 350)
             for line, ly in zip(lines, ys):
                 _text(
                     draw, (lx, ly), line,
-                    _fitting_font(draw, line, 40, lw),
+                    _fitting_font(draw, line, 30, lw),
                     anchor="lm",
                 )
 
@@ -476,7 +477,19 @@ def render_forecast(fc):
                 if h["temp"] is not None
             ]
             if len(pts) >= 2:
-                draw.line(pts, fill=0, width=4, joint="curve")
+                # Pillow's draw.line has no anti-aliasing; draw the polyline
+                # on a 4x supersampled mask and downscale it, then blend the
+                # resulting grey edge pixels towards black on the slide.
+                ss = 4
+                line_mask = Image.new("L", (WIDTH * ss, HEIGHT * ss), 0)
+                ImageDraw.Draw(line_mask).line(
+                    [(x * ss, y * ss) for x, y in pts],
+                    fill=255, width=4 * ss, joint="curve",
+                )
+                mask = line_mask.resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
+                # paste in place: rebinding img would orphan `draw`, and all
+                # later elements (grid, labels, calendar box) draw through it
+                img.paste(0, mask=mask)
 
         for i in range(len(hours) + 1):
             x = plot_l + i * slot_w
