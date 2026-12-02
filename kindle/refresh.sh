@@ -5,8 +5,7 @@
 # the script power-saves between runs:
 #   - Wi-Fi is only on for the few seconds of the fetch (the radio is by far
 #     the biggest drain; the e-ink image persists with no power at all).
-#   - The screen is only repainted when the slide actually changed, avoiding
-#     pointless e-ink refreshes.
+#   - The screen is repainted on every run.
 # The device itself must stay awake (preventScreenSaver): busybox crond cannot
 # wake a suspended Kindle. With the radio off, an idle Kindle Touch draws very
 # little, so this is the practical optimum for a cron-driven dashboard.
@@ -21,7 +20,7 @@ PNG=/mnt/us/dashboard.png
 lipc-set-prop com.lab126.powerd preventScreenSaver 1
 
 # radio on — wifid auto-associates with the configured network
-lipc-set-prop com.lab126.wifid enable 1
+lipc-set-prop com.lab126.cmd wirelessEnable 1
 i=0
 while [ "$i" -lt 15 ]; do
   case "$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null)" in
@@ -35,7 +34,7 @@ done
 # The battery state is reported in the request so the server can render an
 # indicator on the slide (best effort: if the powerd lipc properties are
 # unavailable, the params are simply omitted and the server hides it).
-BATT=$(lipc-get-prop -i com.lab126.powerd batt 2>/dev/null)
+BATT=$(lipc-get-prop -i com.lab126.powerd battLevel 2>/dev/null)
 QUERY=""
 case "$BATT" in
   ''|*[!0-9]*) ;;
@@ -49,15 +48,11 @@ if [ -n "$QUERY" ]; then
 fi
 
 if wget -q -T 15 -O "$PNG.new" "$SERVER/dashboard.png$QUERY"; then
-  if ! cmp -s "$PNG.new" "$PNG"; then
-    mv "$PNG.new" "$PNG"
-    eips -g "$PNG"
-  else
-    rm -f "$PNG.new"
-  fi
+  mv "$PNG.new" "$PNG"
+  eips -g "$PNG"
 else
   rm -f "$PNG.new"
 fi
 
 # radio off — the e-ink image survives this without power
-lipc-set-prop com.lab126.wifid enable 0
+lipc-set-prop com.lab126.cmd wirelessEnable 0
