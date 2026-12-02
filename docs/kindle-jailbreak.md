@@ -87,7 +87,7 @@ Image displayed on the e-ink screen. ✅
 ```sh
 #!/bin/sh
 # keep the screen awake (re-run cheaply via cron)
-lipc-set-param com.lab126.powerd preventScreenSaver 1
+lipc-set-prop com.lab126.powerd preventScreenSaver 1
 wget -q http://YOUR-SERVER:PORT/dashboard.png -O /mnt/us/dashboard.png \
   && eips -g /mnt/us/dashboard.png
 ```
@@ -98,7 +98,10 @@ wget -q http://YOUR-SERVER:PORT/dashboard.png -O /mnt/us/dashboard.png \
 */5 * * * * /mnt/us/bin/refresh.sh
 ```
 
-then: `/etc/init.d/cron restart`.
+then touch the crontab dir to force a reload — busybox `crond` stats its
+crontab directory every minute and rescans on mtime change, so edits to
+`/etc/crontab/root` take effect within a minute (the K5 has no
+`/etc/init.d/cron`; that path only exists on some other Kindle models).
 
 ## 8. Power notes
 

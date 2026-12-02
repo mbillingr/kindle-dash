@@ -40,11 +40,22 @@ sudo systemctl enable --now kindle-dash
 
 1. `scp -i ~/.ssh/id_ed25519 kindle/refresh.sh root@<kindle-ip>:/mnt/us/bin/refresh.sh`
 2. Edit `SERVER` in the script (or set it via the deployed copy) to the Pi's address.
-3. Cron entry in `/etc/crontab/root` (then `/etc/init.d/cron restart`):
+3. Cron entry in `/etc/crontab/root`:
 
 ```
 */5 * * * * /mnt/us/bin/refresh.sh
 ```
+
+No restart needed: the Kindle's busybox `crond` stats its crontab directory
+(`-c /etc/crontab/`) every minute and reloads when the **directory** mtime
+changes. Editing `/etc/crontab/root` in place (echo >>, sed -i) does not bump
+the directory mtime — run `touch /etc/crontab` after edits so crond rescans
+within a minute. (The Touch has no `/etc/init.d/cron`; if a restart is ever
+required, `killall crond` and rerun `/usr/sbin/crond -c /etc/crontab/` — or
+just reboot, which reloads the crontab from disk (verified working).)
+Note crond cannot wake a suspended Kindle — after a reboot, run
+`refresh.sh` manually once; it sets `preventScreenSaver` and the device
+stays awake for cron from then on.
 
 Notes: images should be 800×600 8-bit grayscale PNGs (the e-ink panel's native
 format); the server serves them as-is. Keep the Kindle plugged in — see the
