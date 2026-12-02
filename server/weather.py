@@ -356,9 +356,47 @@ def _draw_symbol_icon(draw, cx, cy, r, code):
         bolt()
 
 
-def render_forecast(fc):
+def _draw_battery_indicator(draw, x_right, y_center, level, charging):
+    """Battery icon plus percentage, right-aligned at (x_right, y_center).
+
+    `charging` is True/False/None (None = device did not report it): when
+    True, a bolt is drawn over the fill.
+    """
+    level = max(0, min(100, int(level)))
+    w_icon, h_icon, nub = 36, 20, 5
+    x0 = x_right - w_icon - nub
+    y0 = y_center - h_icon / 2
+    draw.rectangle([x0, y0, x0 + w_icon, y0 + h_icon], outline=GREY, width=3)
+    draw.rectangle(
+        [x0 + w_icon, y0 + h_icon / 2 - 5, x0 + w_icon + nub, y0 + h_icon / 2 + 5],
+        fill=GREY,
+    )
+    fill_w = (w_icon - 6) * level / 100
+    if fill_w >= 1:
+        draw.rectangle(
+            [x0 + 3, y0 + 3, x0 + 3 + fill_w, y0 + h_icon - 3], fill=GREY
+        )
+    if charging:
+        # bolt in background colour over the fill, grey when the battery is
+        # too empty for the fill to show it
+        cx, cy = x0 + w_icon / 2, y_center
+        bolt = [
+            (cx + 3, cy - 7), (cx - 4, cy + 1), (cx - 0.5, cy + 1),
+            (cx - 3, cy + 7), (cx + 4, cy - 1), (cx + 0.5, cy - 1),
+        ]
+        draw.polygon(bolt, fill=BG if fill_w > 10 else GREY)
+    _text(
+        draw, (x0 - 8, y_center), f"{level}%", _font(26), anchor="rm",
+    )
+
+
+def render_forecast(fc, battery=None):
     """Render a Forecast as a 600x800 PNG (bytes): an 800x600 landscape
-    slide rotated 90 degrees clockwise."""
+    slide rotated 90 degrees clockwise.
+
+    battery: (level, charging) as reported by the Kindle, or None to omit
+    the battery indicator.
+    """
     img = Image.new("L", (WIDTH, HEIGHT), BG)
     draw = ImageDraw.Draw(img)
 
@@ -518,6 +556,13 @@ def render_forecast(fc):
         "Kalender",
         f_tiny, anchor="mm", fill=LIGHT_GREY,
     )
+
+    # ---- battery indicator (reported by the Kindle in the request); sits in
+    # the top-right corner of the reserved calendar square — move it when the
+    # calendar slide fills that area.
+    if battery is not None:
+        level, charging = battery
+        _draw_battery_indicator(draw, right - 5, 22, level, charging)
 
     # Rotate 90 degrees clockwise: landscape slide -> 600x800 portrait file
     # (the Kindle Touch's native eips orientation).

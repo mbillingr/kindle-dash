@@ -7,7 +7,15 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from weather import Forecast, render_forecast, symbol_label  # noqa: E402
+from weather import (  # noqa: E402
+    Forecast,
+    _draw_battery_indicator,
+    render_forecast,
+    symbol_label,
+)
+from server import parse_battery  # noqa: E402
+
+from PIL import Image, ImageDraw  # noqa: E402
 
 UTC = timezone.utc
 
@@ -41,8 +49,8 @@ def synthetic_forecast():
     return Forecast("Test", start, timestamps, series)
 
 
-def render_to_png_bytes(fc):
-    img = render_forecast(fc)
+def render_to_png_bytes(fc, battery=None):
+    img = render_forecast(fc, battery=battery)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
@@ -87,6 +95,49 @@ class TestRender(unittest.TestCase):
         fc.hours = []  # degenerate: nothing fetched
         data = render_to_png_bytes(fc)
         self.assertEqual(png_size(data), (600, 800))
+
+
+class TestBattery(unittest.TestCase):
+    def test_parse_battery_query_params(self):
+        self.assertEqual(parse_battery("batt=42&charging=1"), (42, True))
+        self.assertEqual(parse_battery("batt=42&charging=0"), (42, False))
+        self.assertEqual(parse_battery("batt=42"), (42, None))
+
+    def test_parse_battery_clamps_and_rejects(self):
+        self.assertEqual(parse_battery("batt=200"), (100, None))
+        self.assertEqual(parse_battery("batt=-5"), (0, None))
+        self.assertIsNone(parse_battery("batt=abc"))
+        self.assertIsNone(parse_battery("batt="))
+        self.assertIsNone(parse_battery(""))
+        self.assertIsNone(parse_battery("foo=1"))
+
+    def test_battery_icon_draws_outline_fill_and_text(self):
+        img = Image.new("L", (120, 40), 255)
+        _draw_battery_indicator(ImageDraw.Draw(img), 115, 20, 50, False)
+        self.assertEqual(img.getpixel((115 - 41, 20)), 80)  # icon outline
+        # fill area left of the icon's centre is grey, text to its left is dark
+        self.assertEqual(img.getpixel((115 - 41 + 8, 20)), 80)
+        text_pixels = [
+            img.getpixel((x, y))
+            for x in range(5, 62) for y in range(5, 35)
+        ]
+        self.assertTrue(all(v < 255 for v in [min(text_pixels)]))
+
+    def test_battery_charging_adds_bolt(self):
+        base = Image.new("L", (120, 40), 255)
+        chg = Image.new("L", (120, 40), 255)
+        for img, chg_flag in ((base, False), (chg, True)):
+            _draw_battery_indicator(ImageDraw.Draw(img), 115, 20, 80, chg_flag)
+        diffs = tuple(
+            a != b
+            for a, b in zip(base.getdata(), chg.getdata())
+        )
+        self.assertTrue(any(diffs))
+
+    def test_render_forecast_accepts_battery(self):
+        data = render_to_png_bytes(synthetic_forecast(), battery=(73, True))
+        self.assertEqual(png_size(data), (600, 800))
+        self.assertTrue(png_is_grayscale(data))
 
 
 class TestSymbols(unittest.TestCase):

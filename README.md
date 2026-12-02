@@ -31,7 +31,10 @@ python3 server/server.py
   (hourly NWP grid forecast, ~2.5 days ahead). The slide is designed as an
   800×600 landscape layout and served rotated 90° CW as a 600×800 8-bit
   grayscale PNG — the Kindle Touch's native `eips` orientation; readable when
-  the device is held landscape.
+  the device is held landscape. The Kindle reports its battery state in the
+  request (`?batt=NN&charging=0|1`, see `kindle/refresh.sh`); the server
+  renders a battery indicator on the slide and lists the last reading on the
+  status page.
 - `GET /healthz` — "ok" when a slide is available.
 - `GET /` — status page: last fetch time, last error, cache TTL.
 
@@ -55,8 +58,12 @@ sudo systemctl enable --now kindle-dash
 3. Cron entry in `/etc/crontab/root`:
 
 ```
-*/5 * * * * /mnt/us/bin/refresh.sh
+0 * * * * /mnt/us/bin/refresh.sh
 ```
+
+   The dashboard updates at most hourly, so the script only wakes Wi-Fi for
+   the duration of each fetch and leaves the radio off in between — the main
+   power saving (see `docs/kindle-jailbreak.md`, power notes).
 
 No restart needed: the Kindle's busybox `crond` stats its crontab directory
 (`-c /etc/crontab/`) every minute and reloads when the **directory** mtime

@@ -86,16 +86,19 @@ Image displayed on the e-ink screen. ✅
 
 ```sh
 #!/bin/sh
-# keep the screen awake (re-run cheaply via cron)
+# radio on only for the fetch, off afterwards — see power notes below
 lipc-set-prop com.lab126.powerd preventScreenSaver 1
-wget -q http://YOUR-SERVER:PORT/dashboard.png -O /mnt/us/dashboard.png \
-  && eips -g /mnt/us/dashboard.png
+lipc-set-prop com.lab126.wifid enable 1
+# (wait for association, fetch, repaint only if the PNG changed)
+lipc-set-prop com.lab126.wifid enable 0
 ```
+
+Canonical, full version: `kindle/refresh.sh` in the repo.
 
 `/etc/crontab/root` on the Kindle:
 
 ```
-*/5 * * * * /mnt/us/bin/refresh.sh
+0 * * * * /mnt/us/bin/refresh.sh
 ```
 
 then touch the crontab dir to force a reload — busybox `crond` stats its
@@ -105,7 +108,8 @@ crontab directory every minute and rescans on mtime change, so edits to
 
 ## 8. Power notes
 
-- E-ink draws power only during refresh; Wi-Fi radio + prevented sleep are the real consumers. Always-on Wi-Fi ≈ 1–3 days battery → **run the dashboard plugged in** (wall charger).
+- E-ink draws power only during refresh; Wi-Fi radio + prevented sleep are the real consumers.
+- Wi-Fi duty cycling is **implemented in `refresh.sh`** (December 2025): the radio comes on only for the fetch and goes off afterwards, and the screen is only repainted when the slide changed. The device itself stays awake the whole time because busybox `crond` cannot wake a suspended Kindle — with the radio off, an idle Touch draws very little, so this is the practical optimum for a cron-driven dashboard (measured expectation: weeks per charge instead of 1–3 days, similar to the "cordless mode" sketched below).
 - Kindle stops charging at full (no overcharge), but batteries held at 100% age/swell over years — watch for screen/case bulging; a timer socket that cuts power a few hours a night reduces stress.
 - Optional cordless mode: toggle Wi-Fi on/off inside the refresh script (few seconds of radio per refresh → ~1–2 weeks battery), letting the device sleep between refreshes. Needs extra tuning; not used for now.
 

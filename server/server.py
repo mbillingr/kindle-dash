@@ -6,8 +6,12 @@ Endpoints:
                          Austria's open data API: an 800x600 landscape slide
                          rotated 90 degrees CW into a 600x800 portrait PNG
                          (the Kindle Touch's native eips orientation).
-                         Responses are cached for --cache-ttl seconds so the
-                         Kindle's 5-minute polls do not hammer the API.
+                         The Kindle appends its battery state as query params
+                         (?batt=NN&charging=0|1), rendered as an indicator on
+                         the slide and shown on the status page.
+                         Responses are cached for --cache-ttl seconds (per
+                         battery state) so the hourly polls do not hammer
+                         the API.
   GET /healthz        -> "ok" if a slide is available.
   GET /               -> simple status page.
 
@@ -25,6 +29,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 from weather import Forecast, render_forecast
 
@@ -32,6 +37,29 @@ DEFAULT_PLACE = "Linz Hbf"
 DEFAULT_LAT = 48.2903  # Linz Hauptbahnhof
 DEFAULT_LON = 14.2919
 DEFAULT_TTL_S = 1800  # 30 min; be gentle with the GeoSphere API
+
+# Sentinel for current(): "use the battery the cache was rendered with".
+_UNSET = object()
+
+
+def parse_battery(query):
+    """Parse the battery state a Kindle appends to /dashboard.png requests.
+
+    Accepts '?batt=NN' plus an optional '&charging=0|1' (refresh.sh maps the
+    device's lipc answer to those two values). Returns (level, charging) with
+    level clamped to 0..100 and charging True/False/None (unknown), or None
+    when no usable level is present.
+    """
+    q = parse_qs(query)
+    try:
+        level = int(q["batt"][-1])
+    except (KeyError, ValueError):
+        return None
+    level = max(0, min(100, level))
+    charging = None
+    if "charging" in q:
+        charging = q["charging"][-1].strip().lower() in ("1", "yes", "on", "true")
+    return level, charging
 
 
 class WeatherSlide:
@@ -46,6 +74,7 @@ class WeatherSlide:
         self.png = None  # last successfully rendered bytes
         self.fetched_at = None  # aware UTC datetime of the last successful fetch
         self.rendered_at = None  # unix time of the last render
+        self.batt = None  # (level, charging) the cached slide was rendered with
         self.last_error = None
 
     def _fresh(self):
@@ -55,24 +84,29 @@ class WeatherSlide:
             and (time.time() - self.rendered_at) < self.ttl_s
         )
 
-    def current(self):
+    def current(self, batt=_UNSET):
         """Return (png bytes, fetch time) for the current slide.
 
         Serves the cache while fresh; on fetch failure falls back to the last
         good slide at any age. Raises only when there is nothing to serve.
+        The battery state reported by the Kindle is part of the cache key, so
+        a changed reading triggers a re-render even within the TTL.
         """
         with self.lock:
-            if self._fresh():
+            if batt is _UNSET:
+                batt = self.batt
+            if self._fresh() and self.batt == batt:
                 return self.png, self.fetched_at
             try:
                 fc = Forecast.fetch(self.place, self.lat, self.lon)
-                img = render_forecast(fc)
+                img = render_forecast(fc, battery=batt)
                 buf = io.BytesIO()
                 img.save(buf, format="PNG", optimize=True)
                 data = buf.getvalue()
                 self.png = data
                 self.fetched_at = fc.fetched_at
                 self.rendered_at = time.time()
+                self.batt = batt
                 self.last_error = None
                 return self.png, self.fetched_at
             except Exception as exc:  # noqa: BLE001 - keep serving the old slide
@@ -95,18 +129,20 @@ class DashHandler(BaseHTTPRequestHandler):
     slide = None  # set by serve()
 
     def do_GET(self):
-        if self.path == "/dashboard.png":
-            self.send_dashboard()
-        elif self.path == "/healthz":
+        path, _, query = self.path.partition("?")
+        if path == "/dashboard.png":
+            self.send_dashboard(query)
+        elif path == "/healthz":
             self.send_health()
-        elif self.path == "/":
+        elif path == "/":
             self.send_status()
         else:
             self.send_error(404)
 
-    def send_dashboard(self):
+    def send_dashboard(self, query=""):
+        batt = parse_battery(query)
         try:
-            data, fetched_at = self.slide.current()
+            data, fetched_at = self.slide.current(batt)
         except Exception as exc:  # noqa: BLE001 - nothing to serve
             self.send_error(
                 503,
@@ -114,8 +150,11 @@ class DashHandler(BaseHTTPRequestHandler):
                 "Check network access to dataset.api.hub.geosphere.at.",
             )
             return
+        batt_s = "unreported" if batt is None else f"{batt[0]}%"
         print(
-            f"serving weather slide (fetched {email.utils.format_datetime(fetched_at, usegmt=True)})",
+            f"serving weather slide (fetched "
+            f"{email.utils.format_datetime(fetched_at, usegmt=True)}, "
+            f"battery {batt_s})",
             flush=True,
         )
         self.send_response(200)
@@ -141,6 +180,13 @@ class DashHandler(BaseHTTPRequestHandler):
         age = self.slide.age_minutes()
         age_s = "never" if age is None else f"{age:.0f} min ago"
         err = html.escape(self.slide.last_error or "-")
+        batt = self.slide.batt
+        if batt is None:
+            batt_s = "not reported yet"
+        else:
+            batt_s = f"{batt[0]}%"
+            if batt[1]:
+                batt_s += " (charging)"
         page = f"""<!doctype html>
 <html><head><title>kindle-dash</title></head>
 <body style="font-family: sans-serif">
@@ -148,6 +194,7 @@ class DashHandler(BaseHTTPRequestHandler):
 <p>Weather slide for {html.escape(self.slide.place)}, source:
 <a href="https://dataset.api.hub.geosphere.at/">GeoSphere Austria Data Hub</a>.</p>
 <p>Last successful fetch: {age_s}. Last error: {err}</p>
+<p>Kindle battery: {batt_s}</p>
 <p>Slide endpoint: <a href="/dashboard.png">/dashboard.png</a>
 (cache TTL {self.slide.ttl_s}s).</p>
 <p>Server time: {email.utils.formatdate(time.time(), usegmt=True)}</p>
