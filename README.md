@@ -16,6 +16,7 @@ Repurposing my old Kindle Touch as an e-ink dashboard.
 1. Basic infrastructure — server + display loop (done)
 2. Weather forecast slide (current/min/max, rain, wind, cloud cover, multi-day graph) — done
 3. Calendar slide (today's events, next N events, QR code to an add-event page)
+   — the weather slide already reserves the top-right 400×400 area for it
 
 ## Quickstart (server)
 

@@ -212,9 +212,38 @@ GREY = 80
 LIGHT_GREY = 150
 LINE = 180
 
+# Top-right square reserved for the upcoming calendar slide (README roadmap 3);
+# weather content stays left of / below it.
+CALENDAR_SIZE = 400
+
 
 def _text(draw, xy, s, font, fill=0, anchor=None):
     draw.text(xy, s, font=font, fill=fill, anchor=anchor)
+
+
+def _fitting_font(draw, s, size, max_w, bold=False):
+    """Largest truetype font of at most `size` whose rendering of s fits max_w."""
+    while size > 12:
+        font = _font(size, bold=bold)
+        if draw.textlength(s, font=font) <= max_w:
+            return font
+        size -= 4
+    return _font(size, bold=bold)
+
+
+def _wrap(draw, s, font, max_w, max_lines):
+    """Greedy word wrap of s into at most max_lines lines."""
+    lines, cur = [], ""
+    for word in s.split():
+        cand = f"{cur} {word}".strip()
+        if cur and draw.textlength(cand, font=font) > max_w:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = cand
+    if cur:
+        lines.append(cur)
+    return lines[:max_lines]
 
 
 def _draw_symbol_icon(draw, cx, cy, r, code):
@@ -332,128 +361,150 @@ def render_forecast(fc):
     img = Image.new("L", (WIDTH, HEIGHT), BG)
     draw = ImageDraw.Draw(img)
 
-    f_huge = _font(110, bold=True)
-    f_big = _font(44, bold=True)
-    f_med = _font(36)
-    f_small = _font(26)
-    f_tiny = _font(20)
+    f_huge = _font(220, bold=True)
+    f_tiny = _font(40)
+    f_tick = _font(26)
+    f_unit = _font(26)
 
     margin = 30
     right = WIDTH - margin
+    calendar_left = WIDTH - CALENDAR_SIZE
+    calendar_bottom = CALENDAR_SIZE
     cur = fc.current()
 
-    # ---- header: place (left), local date and data age (right)
+    # ---- top-left column: date, wind, big temp, icon + condition label
     now_local = datetime.now(LOCAL_TZ)
-    age = (datetime.now(timezone.utc) - fc.fetched_at).total_seconds() / 60
-    stamp = fc.fetched_at.astimezone(LOCAL_TZ).strftime("%H:%M")
-    _text(draw, (margin, 10), fc.place, f_big, anchor="la")
+    date_s = now_local.strftime("%a, %d.%m. %H:%M")
     _text(
-        draw,
-        (right, 12),
-        now_local.strftime("%a, %d.%m. %H:%M"),
-        f_small,
-        anchor="ra",
+        draw, (margin, 4), date_s,
+        _fitting_font(draw, date_s, 40, calendar_left - margin - 10),
+        anchor="la",
     )
-    _text(
-        draw,
-        (right, 46),
-        f"GeoSphere Austria · Daten {stamp}" + (f" (+{age:.0f} min)" if age >= 1 else ""),
-        f_tiny, anchor="ra", fill=LIGHT_GREY,
-    )
-    draw.line([(margin, 72), (right, 72)], fill=LINE, width=3)
-
-    # ---- current conditions: big temp left, icon right, details in between
-    if cur:
+    if cur and cur["wind"] is not None:
+        line = f"Wind {cur['wind']:.0f} km/h"
+        if cur["gust"] is not None and cur["gust"] > cur["wind"] + 5:
+            line += f", Böen {cur['gust']:.0f}"
         _text(
-            draw,
-            (margin, 170),
-            f"{cur['temp']:.0f}°" if cur["temp"] is not None else "--°",
-            f_huge,
+            draw, (margin, 56), line,
+            _fitting_font(draw, line, 40, calendar_left - margin - 10),
+            anchor="la",
+        )
+    if cur:
+        temp_s = f"{cur['temp']:.0f}°" if cur["temp"] is not None else "--°"
+        _text(
+            draw, (margin, 195), temp_s,
+            _fitting_font(draw, temp_s, 220, calendar_left - margin - 10, bold=True),
             anchor="lm",
         )
-        icon_r = 80
-        _draw_symbol_icon(draw, right - icon_r, 165, icon_r, cur["sy"])
-        cx = 320
-        _text(draw, (cx, 120), symbol_label(cur["sy"]), f_med, anchor="lm")
-        if cur["tcc"] is not None:
-            _text(draw, (cx, 172), f"Bewölkung {cur['tcc']:.0f} %",
-                  f_small, anchor="lm")
-        if cur["wind"] is not None:
-            line = f"Wind {cur['wind']:.0f} km/h"
-            if cur["gust"] is not None and cur["gust"] > cur["wind"] + 5:
-                line += f", Böen {cur['gust']:.0f}"
-            _text(draw, (cx, 212), line, f_small, anchor="lm")
+        # icon and condition text side by side to save vertical space
+        _draw_symbol_icon(draw, 60, 330, 45, cur["sy"])
+        label = symbol_label(cur["sy"])
+        lx = 120
+        lw = calendar_left - lx - 10
+        size = 40
+        while size > 12 and draw.textlength(label, font=_font(size)) > lw:
+            size -= 2
+        if size >= 34:
+            _text(draw, (lx, 330), label, _font(size), anchor="lm")
+        else:
+            lines = _wrap(draw, label, _font(40), lw, 2)
+            ys = (330,) if len(lines) == 1 else (305, 357)
+            for line, ly in zip(lines, ys):
+                _text(
+                    draw, (lx, ly), line,
+                    _fitting_font(draw, line, 40, lw),
+                    anchor="lm",
+                )
 
-    # ---- hourly graph (next 24 h): precipitation bars + temperature line
-    _text(draw, (margin, 290), "Nächste 24 Stunden", f_med, anchor="la")
-    _text(draw, (right, 298), "mm/h · °C", f_tiny, anchor="ra")
-    graph_top = 350
-    graph_h = 110
-    graph_bottom = graph_top + graph_h
-    draw.line([(margin, graph_bottom), (right, graph_bottom)], fill=LINE, width=2)
-
+    # ---- hourly graph (next 24 h): full width down to the bottom edge,
+    # gridded with hourly vertical lines; horizontal lines sit at integer
+    # temperatures spaced so the cells are roughly square, and double as the
+    # precipitation (mm/h) scale on the right.
     hours = fc.hourly_window(24)
     if hours:
-        temps = [h["temp"] for h in hours if h["temp"] is not None]
-        tmin, tmax = min(temps), max(temps)
-        span = max(tmax - tmin, 4.0)
-        pad = (span - (tmax - tmin)) / 2 + 2
-        lo, hi = tmin - pad, tmax + pad
+        plot_l, plot_r = 110, 710  # axis tick labels live in the margins
+        graph_top = 410
+        graph_bottom = 560
+        graph_h = graph_bottom - graph_top
+        slot_w = (plot_r - plot_l) / len(hours)
 
-        slot_w = (WIDTH - 2 * margin) / len(hours)
-        max_tp = max(0.2, max(h["tp"] for h in hours))
-        for i, h in enumerate(hours):
-            x0 = margin + i * slot_w
-            bar_h = graph_h * 0.45 * (h["tp"] / max_tp)
-            if bar_h > 0.5:
-                draw.rectangle(
-                    [x0 + slot_w * 0.15, graph_bottom - bar_h,
-                     x0 + slot_w * 0.85, graph_bottom],
-                    fill=LIGHT_GREY,
-                )
+        temps = [h["temp"] for h in hours if h["temp"] is not None]
+        spacing = slot_w
+        mm_step = None
+        if temps:
+            tmin, tmax = min(temps), max(temps)
+            span = max(tmax - tmin, 4.0)
+            pad = (span - (tmax - tmin)) / 2 + 2
+            lo, hi = tmin - pad, tmax + pad
+            px_per_deg = graph_h / (hi - lo)
+            # integer-°C lines every k degrees ~= one hour wide: square cells
+            k = max(1, round(slot_w / px_per_deg))
+            spacing = k * px_per_deg
+
+            def ty(t):
+                return graph_bottom - (t - lo) / (hi - lo) * graph_h
+
+            max_tp = max(0.2, max(h["tp"] for h in hours))
+            mm_step = next(
+                (s for s in (0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0)
+                 if max_tp <= graph_h / spacing * s),
+                10.0,
+            )
+            for i, h in enumerate(hours):
+                x0 = plot_l + i * slot_w
+                bar_h = min(graph_h, h["tp"] / mm_step * spacing)
+                if bar_h > 0.5:
+                    draw.rectangle(
+                        [x0 + slot_w * 0.15, graph_bottom - bar_h,
+                         x0 + slot_w * 0.85, graph_bottom],
+                        fill=LIGHT_GREY,
+                    )
+            for v in range(math.ceil(lo), math.floor(hi) + 1, k):
+                y = ty(v)
+                if y > graph_bottom - 16:
+                    continue  # too close to the axis to read as a grid line
+                draw.line([(plot_l, y), (plot_r, y)], fill=LIGHT_GREY, width=1)
+                _text(draw, (plot_l - 8, y), f"{v}°", f_tick, anchor="rm")
+                if y >= graph_top + 32:  # keep clear of the mm/h tag
+                    mm = (graph_bottom - y) / spacing * mm_step
+                    mm_s = f"{mm:.1f}" if mm_step < 1 else f"{mm:.0f}"
+                    _text(draw, (plot_r + 8, y), mm_s, f_tick, anchor="lm")
+
+            pts = [
+                (plot_l + i * slot_w + slot_w / 2, ty(h["temp"]))
+                for i, h in enumerate(hours)
+                if h["temp"] is not None
+            ]
+            if len(pts) >= 2:
+                draw.line(pts, fill=0, width=4, joint="curve")
+
+        for i in range(len(hours) + 1):
+            x = plot_l + i * slot_w
+            draw.line([(x, graph_top), (x, graph_bottom)], fill=LIGHT_GREY, width=1)
+        draw.line([(margin, graph_bottom), (right, graph_bottom)], fill=LINE, width=2)
+        _text(draw, (plot_r - 4, graph_top + 2), "mm/h", f_unit, anchor="rt", fill=GREY)
 
         def tx(i):
-            return margin + i * slot_w + slot_w / 2
+            return plot_l + i * slot_w + slot_w / 2
 
-        def ty(t):
-            return graph_bottom - (t - lo) / (hi - lo) * graph_h
-
-        pts = [
-            (tx(i), ty(h["temp"]))
-            for i, h in enumerate(hours)
-            if h["temp"] is not None
-        ]
-        if len(pts) >= 2:
-            draw.line(pts, fill=0, width=4, joint="curve")
         for i in (0, len(hours) // 2, len(hours) - 1):
-            if hours[i]["temp"] is not None:
-                _text(
-                    draw, (tx(i), ty(hours[i]["temp"]) - 6),
-                    f"{hours[i]['temp']:.0f}°", f_small, anchor="ms",
-                )
             _text(
-                draw, (tx(i), graph_bottom + 5),
+                draw, (tx(i), graph_bottom + 4),
                 hours[i]["time"].strftime("%H"), f_tiny, anchor="ma",
             )
 
-    # ---- daily rows
-    y = 500
-    draw.line([(margin, y - 10), (right, y - 10)], fill=LINE, width=3)
-    rows = fc.days()[:3]
-    row_h = 32
-    day_names = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
-    for i, day in enumerate(rows):
-        ry = y + i * row_h + row_h / 2
-        _text(draw, (margin, ry), day_names[day["date"].weekday()],
-              f_small, anchor="lm")
-        _draw_symbol_icon(draw, margin + 85, ry, 12, day["symbol"])
-        _text(draw, (margin + 140, ry),
-              f"{day['tmax']:.0f}° / {day['tmin']:.0f}°", f_small, anchor="lm")
-        _text(draw, (right, ry), symbol_label(day["worst_symbol"]),
-              f_tiny, anchor="rm", fill=GREY)
-        if day["precip"] >= 0.1:
-            _text(draw, (right - 130, ry), f"{day['precip']:.1f} mm",
-                  f_tiny, anchor="rm", fill=GREY)
+    # ---- calendar square (top right): reserved for the calendar slide
+    # (README roadmap 3), shown as a faint placeholder until then.
+    draw.line([(calendar_left, 0), (calendar_left, calendar_bottom)],
+              fill=LINE, width=3)
+    draw.line([(calendar_left, calendar_bottom), (right, calendar_bottom)],
+              fill=LINE, width=3)
+    _text(
+        draw,
+        ((calendar_left + right) / 2, calendar_bottom / 2 - 5),
+        "Kalender",
+        f_tiny, anchor="mm", fill=LIGHT_GREY,
+    )
 
     # Rotate 90 degrees clockwise: landscape slide -> 600x800 portrait file
     # (the Kindle Touch's native eips orientation).
