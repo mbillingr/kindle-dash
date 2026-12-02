@@ -44,48 +44,37 @@ class TestRotation(unittest.TestCase):
 
     def test_empty_dir_serves_none(self):
         empty = tempfile.mkdtemp()
-        rot = Rotation(empty, hold_seconds=300)
-        path, _ = rot.current()
+        rot = Rotation(empty)
+        path = rot.current()
         self.assertIsNone(path)
 
-    def test_holds_then_advances_in_order(self):
-        rot = Rotation(self.dir, hold_seconds=300)
-        first, advanced = rot.current()
-        self.assertFalse(advanced)  # first call serves slide 1 as-is
-        self.assertTrue(first.endswith("a.png"))
-        # within the hold window every request returns the same slide
-        for _ in range(3):
-            path, advanced = rot.current()
-            self.assertFalse(advanced)
-            self.assertTrue(path.endswith("a.png"))
-
-    def test_advances_after_hold(self):
-        rot = Rotation(self.dir, hold_seconds=0)
-        seen = [rot.current()[0] for _ in range(6)]
+    def test_advances_on_every_request(self):
+        rot = Rotation(self.dir)
+        seen = [rot.current() for _ in range(6)]
         names = [os.path.basename(p) for p in seen]
         self.assertEqual(names, ["a.png", "b.png", "c.png", "a.png", "b.png", "c.png"])
 
     def test_single_image_stays(self):
         one = tempfile.mkdtemp()
         tiny_png(os.path.join(one, "only.png"))
-        rot = Rotation(one, hold_seconds=0)
+        rot = Rotation(one)
         for _ in range(3):
-            path, _ = rot.current()
+            path = rot.current()
             self.assertTrue(path.endswith("only.png"))
 
     def test_index_clamps_when_images_shrink(self):
-        rot = Rotation(self.dir, hold_seconds=0)
+        rot = Rotation(self.dir)
         for _ in range(3):
             rot.current()  # index now wraps fully; remove b.png mid-cycle
         os.remove(os.path.join(self.dir, "b.png"))
         rot.index = 2
-        path, _ = rot.current()
+        path = rot.current()
         self.assertTrue(path.endswith(("a.png", "c.png")))
 
     def test_ignores_non_png(self):
         with open(os.path.join(self.dir, "notes.txt"), "w") as f:
             f.write("not an image")
-        rot = Rotation(self.dir, hold_seconds=0)
+        rot = Rotation(self.dir)
         self.assertEqual(len(rot.list_images()), 3)
 
 

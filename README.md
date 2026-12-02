@@ -24,9 +24,8 @@ mkdir -p /var/lib/kindle-dash/images   # drop 800x600 grayscale PNGs here
 python3 server/server.py --images-dir /var/lib/kindle-dash/images
 ```
 
-- `GET /dashboard.png` — current slide; advances to the next slide when the hold
-  interval (default 300 s, `--hold-seconds`) has expired. The Kindle polls every
-  5 minutes, so the rotation rate matches its cron.
+- `GET /dashboard.png` — the next slide in rotation; every request advances.
+  The Kindle polls every 5 minutes, so the rotation rate matches its cron.
 - `GET /healthz` — "ok" when at least one image is available.
 - `GET /` — status page listing the slides.
 
