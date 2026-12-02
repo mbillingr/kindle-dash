@@ -1,81 +1,101 @@
-import os
+import io
 import struct
 import sys
-import tempfile
 import unittest
 import zlib
+from datetime import datetime, timedelta, timezone
+from unittest import mock
 
-sys.path.insert(0, os.path.dirname(__file__))
-from server import Rotation  # noqa: E402
+sys.path.insert(0, __file__.rsplit("/", 1)[0])
+from weather import Forecast, render_forecast, symbol_label  # noqa: E402
 
-
-def tiny_png(path, pixel=0):
-    """Write a minimal valid 1x1 8-bit grayscale PNG."""
-    idat = zlib.compress(b"\x00" + bytes([pixel]))  # filter byte + one pixel
-    crc = lambda chunk: zlib.crc32(chunk) & 0xFFFFFFFF
-    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)
-    data = (
-        b"\x89PNG\r\n\x1a\n"
-        + struct.pack(">I", 13)
-        + b"IHDR"
-        + ihdr
-        + struct.pack(">I", crc(b"IHDR" + ihdr))
-        + struct.pack(">I", len(idat))
-        + b"IDAT"
-        + idat
-        + struct.pack(">I", crc(b"IDAT" + idat))
-        + struct.pack(">I", 0)
-        + b"IEND"
-        + struct.pack(">I", crc(b"IEND"))
-    )
-    with open(path, "wb") as f:
-        f.write(data)
+UTC = timezone.utc
 
 
-class TestRotation(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.dir = self.tmp.name
-        for name in ("a.png", "b.png", "c.png"):
-            tiny_png(os.path.join(self.dir, name))
+def png_size(data):
+    """Return (width, height) of a PNG's IHDR."""
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    width, height = struct.unpack(">II", data[16:24])
+    return width, height
 
-    def tearDown(self):
-        self.tmp.cleanup()
 
-    def test_empty_dir_serves_none(self):
-        empty = tempfile.mkdtemp()
-        rot = Rotation(empty)
-        path = rot.current()
-        self.assertIsNone(path)
+def png_is_grayscale(data):
+    """Check the IHDR colour type: 0 = grayscale."""
+    return data[25] == 0
 
-    def test_advances_on_every_request(self):
-        rot = Rotation(self.dir)
-        seen = [rot.current() for _ in range(6)]
-        names = [os.path.basename(p) for p in seen]
-        self.assertEqual(names, ["a.png", "b.png", "c.png", "a.png", "b.png", "c.png"])
 
-    def test_single_image_stays(self):
-        one = tempfile.mkdtemp()
-        tiny_png(os.path.join(one, "only.png"))
-        rot = Rotation(one)
-        for _ in range(3):
-            path = rot.current()
-            self.assertTrue(path.endswith("only.png"))
+def synthetic_forecast():
+    """Two days of hourly data so both the graph and day rows render."""
+    start = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    n = 48
+    timestamps = [start + timedelta(hours=i) for i in range(n)]
+    series = {
+        "2t": [5.0 + i % 10 for i in range(n)],
+        "tp": [0.0] * n,
+        "tcc": [50.0] * n,
+        "sy": [3] * n,
+        "10u": [2.0] * n,
+        "10v": [0.0] * n,
+        "10fg": [8.0] * n,
+    }
+    return Forecast("Test", start, timestamps, series)
 
-    def test_index_clamps_when_images_shrink(self):
-        rot = Rotation(self.dir)
-        for _ in range(3):
-            rot.current()  # index now wraps fully; remove b.png mid-cycle
-        os.remove(os.path.join(self.dir, "b.png"))
-        rot.index = 2
-        path = rot.current()
-        self.assertTrue(path.endswith(("a.png", "c.png")))
 
-    def test_ignores_non_png(self):
-        with open(os.path.join(self.dir, "notes.txt"), "w") as f:
-            f.write("not an image")
-        rot = Rotation(self.dir)
-        self.assertEqual(len(rot.list_images()), 3)
+def render_to_png_bytes(fc):
+    img = render_forecast(fc)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class TestForecastAggregation(unittest.TestCase):
+    def test_days_groups_by_local_date(self):
+        fc = synthetic_forecast()
+        days = fc.days()
+        # 12:00 UTC = 13:00 Vienna; 48 h span three local calendar days.
+        self.assertEqual(len(days), 3)
+        self.assertEqual(days[0]["tmin"], 5.0)
+        self.assertEqual(days[0]["tmax"], 14.0)
+        self.assertAlmostEqual(days[0]["precip"], 0.0)
+
+    def test_current_and_window_skip_the_past(self):
+        fc = synthetic_forecast()
+        # fetched_at is 12:00 UTC; pretend "now" is 15:00 UTC.
+        with mock.patch("weather.datetime") as dt:
+            dt.now.return_value = datetime(2026, 12, 2, 15, 0, tzinfo=UTC)
+            cur = fc.current()
+            self.assertEqual(cur["time"].hour, 16)  # 15:00 UTC -> 16:00 Vienna
+            window = fc.hourly_window(24)
+            self.assertEqual(len(window), 24)
+            self.assertEqual(window[0]["time"].hour, 16)
+
+    def test_wind_conversion(self):
+        fc = synthetic_forecast()
+        hour = fc.hours[0]
+        self.assertAlmostEqual(hour["wind"], 7.2, places=1)  # 2 m/s -> 7.2 km/h
+        self.assertAlmostEqual(hour["gust"], 28.8, places=1)
+
+
+class TestRender(unittest.TestCase):
+    def test_png_is_800x600_grayscale(self):
+        data = render_to_png_bytes(synthetic_forecast())
+        self.assertEqual(png_size(data), (800, 600))
+        self.assertTrue(png_is_grayscale(data))
+
+    def test_renders_with_no_current_conditions(self):
+        fc = synthetic_forecast()
+        fc.hours = []  # degenerate: nothing fetched
+        data = render_to_png_bytes(fc)
+        self.assertEqual(png_size(data), (800, 600))
+
+
+class TestSymbols(unittest.TestCase):
+    def test_known_code(self):
+        self.assertEqual(symbol_label(5), "bedeckt")
+
+    def test_unknown_and_none(self):
+        self.assertEqual(symbol_label(99), "Symbol 99")
+        self.assertEqual(symbol_label(None), "?")
 
 
 if __name__ == "__main__":

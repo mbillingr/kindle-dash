@@ -1,76 +1,97 @@
 #!/usr/bin/env python3
-"""kindle-dash server: serves a rotating dashboard image for an e-ink Kindle.
+"""kindle-dash server: serves a generated weather slide for an e-ink Kindle.
 
 Endpoints:
-  GET /dashboard.png  -> advances to the next slide and serves it; the
-                         rotation rate equals the request rate (the Kindle
-                         polls every few minutes).
-  GET /healthz        -> "ok" if at least one image is available.
+  GET /dashboard.png  -> the weather forecast, rendered live from GeoSphere
+                         Austria's open data API (600x800 content rotated
+                         90 degrees CW to the panel's 800x600). Responses are
+                         cached for --cache-ttl seconds so the Kindle's
+                         5-minute polls do not hammer the API.
+  GET /healthz        -> "ok" if a slide is available.
   GET /               -> simple status page.
 
-Stdlib only, so it runs on a bare Raspberry Pi. Images are served as-is from
-the images directory; prepare them as 800x600 8-bit grayscale PNGs for eips.
+Requires Pillow (pip install pillow) so it can render the forecast; runs on a
+Raspberry Pi. Keep the output grayscale: that is what eips expects.
 """
 
 import argparse
 import email.utils
 import html
+import io
 import os
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+from weather import Forecast, render_forecast
+
+DEFAULT_PLACE = "Linz Hbf"
+DEFAULT_LAT = 48.2903  # Linz Hauptbahnhof
+DEFAULT_LON = 14.2919
+DEFAULT_TTL_S = 900  # 15 min; the Kindle polls every 5
 
 
-class Rotation:
-    """Rotates over the image files in a directory, advancing on every request."""
+class WeatherSlide:
+    """Fetches, renders and caches the weather slide."""
 
-    def __init__(self, images_dir):
-        self.images_dir = images_dir
+    def __init__(self, place, lat, lon, ttl_s=DEFAULT_TTL_S):
+        self.place = place
+        self.lat = lat
+        self.lon = lon
+        self.ttl_s = ttl_s
         self.lock = threading.Lock()
-        self.index = 0
+        self.png = None  # last successfully rendered bytes
+        self.fetched_at = None  # aware UTC datetime of the last successful fetch
+        self.rendered_at = None  # unix time of the last render
+        self.last_error = None
 
-    def list_images(self):
-        try:
-            names = sorted(
-                name
-                for name in os.listdir(self.images_dir)
-                if name.lower().endswith(".png")
-            )
-        except FileNotFoundError:
-            return []
-        return [
-            name
-            for name in names
-            if os.path.isfile(os.path.join(self.images_dir, name))
-        ]
+    def _fresh(self):
+        return (
+            self.png is not None
+            and self.fetched_at is not None
+            and (time.time() - self.rendered_at) < self.ttl_s
+        )
 
     def current(self):
-        """Return the current slide's path and advance for the next request."""
+        """Return (png bytes, fetch time) for the current slide.
+
+        Serves the cache while fresh; on fetch failure falls back to the last
+        good slide at any age. Raises only when there is nothing to serve.
+        """
         with self.lock:
-            images = self.list_images()
-            if not images:
-                return None
-            self.index %= len(images)
-            path = os.path.join(self.images_dir, images[self.index])
-            self.index = (self.index + 1) % len(images)
-            return path
+            if self._fresh():
+                return self.png, self.fetched_at
+            try:
+                fc = Forecast.fetch(self.place, self.lat, self.lon)
+                img = render_forecast(fc)
+                buf = io.BytesIO()
+                img.save(buf, format="PNG", optimize=True)
+                data = buf.getvalue()
+                self.png = data
+                self.fetched_at = fc.fetched_at
+                self.rendered_at = time.time()
+                self.last_error = None
+                return self.png, self.fetched_at
+            except Exception as exc:  # noqa: BLE001 - keep serving the old slide
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                print(f"weather fetch/render failed: {self.last_error}",
+                      file=sys.stderr, flush=True)
+                if self.png is not None:
+                    return self.png, self.fetched_at
+                raise
 
-
-def read_png(path):
-    with open(path, "rb") as f:
-        data = f.read()
-    if not data.startswith(PNG_SIGNATURE):
-        raise ValueError("not a PNG file")
-    return data
+    def age_minutes(self):
+        if self.fetched_at is None:
+            return None
+        return (datetime.now(timezone.utc) - self.fetched_at).total_seconds() / 60
 
 
 class DashHandler(BaseHTTPRequestHandler):
-    server_version = "kindle-dash/0.1"
+    server_version = "kindle-dash/0.2"
 
-    rotation = None  # set by serve()
+    slide = None  # set by serve()
 
     def do_GET(self):
         if self.path == "/dashboard.png":
@@ -83,37 +104,32 @@ class DashHandler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def send_dashboard(self):
-        path = self.rotation.current()
-        if path is None:
+        try:
+            data, fetched_at = self.slide.current()
+        except Exception as exc:  # noqa: BLE001 - nothing to serve
             self.send_error(
                 503,
-                explain="No images found in the images directory. "
-                "Copy 800x600 8-bit grayscale PNGs there.",
+                explain=f"No weather slide available: {exc}. "
+                "Check network access to dataset.api.hub.geosphere.at.",
             )
             return
-        try:
-            data = read_png(path)
-        except (OSError, ValueError) as exc:
-            print(f"error reading {path}: {exc}", file=sys.stderr, flush=True)
-            self.send_error(500, explain=str(exc))
-            return
-        name = os.path.basename(path)
-        print(f"serving slide {name}", flush=True)
+        print(
+            f"serving weather slide (fetched {email.utils.format_datetime(fetched_at, usegmt=True)})",
+            flush=True,
+        )
         self.send_response(200)
         self.send_header("Content-Type", "image/png")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Slide", name)
         self.end_headers()
         self.wfile.write(data)
 
     def send_health(self):
-        if self.rotation.list_images():
-            body = b"ok"
-            code = 200
-        else:
-            body = b"no images"
-            code = 503
+        try:
+            self.slide.current()
+            body, code = b"ok", 200
+        except Exception:  # noqa: BLE001
+            body, code = b"weather unavailable", 503
         self.send_response(code)
         self.send_header("Content-Type", "text/plain")
         self.send_header("Content-Length", str(len(body)))
@@ -121,17 +137,19 @@ class DashHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def send_status(self):
-        images = self.rotation.list_images()
-        now = time.time()
-        rows = "".join(f"<li>{html.escape(name)}</li>" for name in images)
+        age = self.slide.age_minutes()
+        age_s = "never" if age is None else f"{age:.0f} min ago"
+        err = html.escape(self.slide.last_error or "-")
         page = f"""<!doctype html>
 <html><head><title>kindle-dash</title></head>
 <body style="font-family: sans-serif">
 <h1>kindle-dash</h1>
-<p>{len(images)} image(s) in rotation (advances on every request).</p>
-<ul>{rows}</ul>
-<p>Dashboard endpoint: <a href="/dashboard.png">/dashboard.png</a></p>
-<p>Server time: {email.utils.formatdate(now, usegmt=True)}</p>
+<p>Weather slide for {html.escape(self.slide.place)}, source:
+<a href="https://dataset.api.hub.geosphere.at/">GeoSphere Austria Data Hub</a>.</p>
+<p>Last successful fetch: {age_s}. Last error: {err}</p>
+<p>Slide endpoint: <a href="/dashboard.png">/dashboard.png</a>
+(cache TTL {self.slide.ttl_s}s).</p>
+<p>Server time: {email.utils.formatdate(time.time(), usegmt=True)}</p>
 </body></html>"""
         data = page.encode("utf-8")
         self.send_response(200)
@@ -145,13 +163,12 @@ class DashHandler(BaseHTTPRequestHandler):
         pass
 
 
-def serve(images_dir, host, port):
-    rotation = Rotation(images_dir)
-    DashHandler.rotation = rotation
+def serve(slide, host, port):
+    DashHandler.slide = slide
     httpd = ThreadingHTTPServer((host, port), DashHandler)
     print(
-        f"kindle-dash serving {os.path.abspath(images_dir)} "
-        f"on http://{host}:{port}/dashboard.png",
+        f"kindle-dash serving weather for {slide.place} "
+        f"({slide.lat:.4f},{slide.lon:.4f}) on http://{host}:{port}/dashboard.png",
         flush=True,
     )
     try:
@@ -163,11 +180,29 @@ def serve(images_dir, host, port):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="kindle-dash image server")
+    parser = argparse.ArgumentParser(description="kindle-dash weather server")
     parser.add_argument(
-        "--images-dir",
-        default=os.environ.get("DASH_IMAGES_DIR", "images"),
-        help="directory with the PNG slides (default: ./images or $DASH_IMAGES_DIR)",
+        "--place",
+        default=os.environ.get("DASH_PLACE", DEFAULT_PLACE),
+        help="place name shown on the slide (default: Linz Hbf)",
+    )
+    parser.add_argument(
+        "--lat",
+        type=float,
+        default=float(os.environ.get("DASH_LAT", DEFAULT_LAT)),
+        help="latitude (default: Linz Hauptbahnhof)",
+    )
+    parser.add_argument(
+        "--lon",
+        type=float,
+        default=float(os.environ.get("DASH_LON", DEFAULT_LON)),
+        help="longitude (default: Linz Hauptbahnhof)",
+    )
+    parser.add_argument(
+        "--cache-ttl",
+        type=int,
+        default=int(os.environ.get("DASH_CACHE_TTL", DEFAULT_TTL_S)),
+        help="seconds to reuse a fetched forecast (default: 900)",
     )
     parser.add_argument(
         "--host",
@@ -181,9 +216,8 @@ def main(argv=None):
         help="port (default: 8000 or $DASH_PORT)",
     )
     args = parser.parse_args(argv)
-    if not os.path.isdir(args.images_dir):
-        parser.error(f"images dir does not exist: {args.images_dir}")
-    serve(args.images_dir, args.host, args.port)
+    slide = WeatherSlide(args.place, args.lat, args.lon, args.cache_ttl)
+    serve(slide, args.host, args.port)
 
 
 if __name__ == "__main__":
