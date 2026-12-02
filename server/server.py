@@ -3,10 +3,11 @@
 
 Endpoints:
   GET /dashboard.png  -> the weather forecast, rendered live from GeoSphere
-                         Austria's open data API (600x800 content rotated
-                         90 degrees CW to the panel's 800x600). Responses are
-                         cached for --cache-ttl seconds so the Kindle's
-                         5-minute polls do not hammer the API.
+                         Austria's open data API: an 800x600 landscape slide
+                         rotated 90 degrees CW into a 600x800 portrait PNG
+                         (the Kindle Touch's native eips orientation).
+                         Responses are cached for --cache-ttl seconds so the
+                         Kindle's 5-minute polls do not hammer the API.
   GET /healthz        -> "ok" if a slide is available.
   GET /               -> simple status page.
 
@@ -30,7 +31,7 @@ from weather import Forecast, render_forecast
 DEFAULT_PLACE = "Linz Hbf"
 DEFAULT_LAT = 48.2903  # Linz Hauptbahnhof
 DEFAULT_LON = 14.2919
-DEFAULT_TTL_S = 900  # 15 min; the Kindle polls every 5
+DEFAULT_TTL_S = 1800  # 30 min; be gentle with the GeoSphere API
 
 
 class WeatherSlide:
@@ -202,7 +203,7 @@ def main(argv=None):
         "--cache-ttl",
         type=int,
         default=int(os.environ.get("DASH_CACHE_TTL", DEFAULT_TTL_S)),
-        help="seconds to reuse a fetched forecast (default: 900)",
+        help="seconds to reuse a fetched forecast (default: 1800)",
     )
     parser.add_argument(
         "--host",

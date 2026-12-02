@@ -77,16 +77,16 @@ class TestForecastAggregation(unittest.TestCase):
 
 
 class TestRender(unittest.TestCase):
-    def test_png_is_800x600_grayscale(self):
+    def test_png_is_600x800_grayscale(self):
         data = render_to_png_bytes(synthetic_forecast())
-        self.assertEqual(png_size(data), (800, 600))
+        self.assertEqual(png_size(data), (600, 800))
         self.assertTrue(png_is_grayscale(data))
 
     def test_renders_with_no_current_conditions(self):
         fc = synthetic_forecast()
         fc.hours = []  # degenerate: nothing fetched
         data = render_to_png_bytes(fc)
-        self.assertEqual(png_size(data), (800, 600))
+        self.assertEqual(png_size(data), (600, 800))
 
 
 class TestSymbols(unittest.TestCase):

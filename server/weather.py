@@ -2,8 +2,9 @@
 """Weather slide for kindle-dash, powered by GeoSphere Austria's open data API.
 
 Fetches the hourly NWP grid forecast (nwp-v2-1h-1km) for a point and renders
-a 600x800 grayscale PNG whose content is designed portrait; the caller serves
-it rotated 90 degrees clockwise as an 800x600 image for the e-ink panel.
+a 600x800 grayscale PNG (the Kindle Touch's native eips format) whose content
+is a landscape slide (800x600) rotated 90 degrees clockwise: readable when the
+Kindle is held landscape.
 
 API docs: https://dataset.api.hub.geosphere.at/v1/docs/
 Weather symbol codes: https://github.com/Geosphere-Austria/dataset-api-docs/issues/30
@@ -24,8 +25,8 @@ API_URL = (
 USER_AGENT = "kindle-dash/0.2 (private e-ink dashboard)"
 TIMEOUT_S = 30
 
-# Portrait canvas; served rotated 90 degrees CW as 800x600.
-WIDTH, HEIGHT = 600, 800
+# Landscape design canvas, rotated 90 degrees CW into the 600x800 file.
+WIDTH, HEIGHT = 800, 600
 BG = 255  # white, e-ink grayscale
 
 try:
@@ -326,71 +327,70 @@ def _draw_symbol_icon(draw, cx, cy, r, code):
 
 
 def render_forecast(fc):
-    """Render a Forecast to a rotated 800x600 grayscale PNG (bytes)."""
+    """Render a Forecast as a 600x800 PNG (bytes): an 800x600 landscape
+    slide rotated 90 degrees clockwise."""
     img = Image.new("L", (WIDTH, HEIGHT), BG)
     draw = ImageDraw.Draw(img)
 
-    f_huge = _font(130, bold=True)
-    f_big = _font(56, bold=True)
-    f_med = _font(40)
-    f_small = _font(28)
-    f_tiny = _font(22)
+    f_huge = _font(110, bold=True)
+    f_big = _font(44, bold=True)
+    f_med = _font(36)
+    f_small = _font(26)
+    f_tiny = _font(20)
 
     margin = 30
+    right = WIDTH - margin
     cur = fc.current()
 
-    # ---- header: place (left) and local date (right)
+    # ---- header: place (left), local date and data age (right)
     now_local = datetime.now(LOCAL_TZ)
-    _text(draw, (margin, 18), fc.place, f_big, anchor="la")
+    age = (datetime.now(timezone.utc) - fc.fetched_at).total_seconds() / 60
+    stamp = fc.fetched_at.astimezone(LOCAL_TZ).strftime("%H:%M")
+    _text(draw, (margin, 10), fc.place, f_big, anchor="la")
     _text(
         draw,
-        (WIDTH - margin, 26),
+        (right, 12),
         now_local.strftime("%a, %d.%m. %H:%M"),
         f_small,
         anchor="ra",
     )
-    draw.line([(margin, 95), (WIDTH - margin, 95)], fill=LINE, width=3)
+    _text(
+        draw,
+        (right, 46),
+        f"GeoSphere Austria · Daten {stamp}" + (f" (+{age:.0f} min)" if age >= 1 else ""),
+        f_tiny, anchor="ra", fill=LIGHT_GREY,
+    )
+    draw.line([(margin, 72), (right, 72)], fill=LINE, width=3)
 
-    # ---- current conditions
-    y = 185
+    # ---- current conditions: big temp left, icon right, details in between
     if cur:
         _text(
             draw,
-            (margin, y),
+            (margin, 170),
             f"{cur['temp']:.0f}°" if cur["temp"] is not None else "--°",
             f_huge,
             anchor="lm",
         )
-        icon_r = 85
-        _draw_symbol_icon(draw, WIDTH - margin - icon_r, y, icon_r, cur["sy"])
-        _text(draw, (margin, 270), symbol_label(cur["sy"]), f_med, anchor="lm")
-        details = []
+        icon_r = 80
+        _draw_symbol_icon(draw, right - icon_r, 165, icon_r, cur["sy"])
+        cx = 320
+        _text(draw, (cx, 120), symbol_label(cur["sy"]), f_med, anchor="lm")
         if cur["tcc"] is not None:
-            details.append(f"Bewölkung {cur['tcc']:.0f} %")
+            _text(draw, (cx, 172), f"Bewölkung {cur['tcc']:.0f} %",
+                  f_small, anchor="lm")
         if cur["wind"] is not None:
             line = f"Wind {cur['wind']:.0f} km/h"
             if cur["gust"] is not None and cur["gust"] > cur["wind"] + 5:
                 line += f", Böen {cur['gust']:.0f}"
-            details.append(line)
-        _text(draw, (margin, 320), "  ·  ".join(details), f_small, anchor="lm")
+            _text(draw, (cx, 212), line, f_small, anchor="lm")
 
     # ---- hourly graph (next 24 h): precipitation bars + temperature line
-    y = 375
-    _text(draw, (margin, y), "Nächste 24 Stunden", f_med, anchor="la")
-    _text(
-        draw,
-        (WIDTH - margin, y + 14),
-        "mm/h · °C",
-        f_tiny,
-        anchor="ra",
-    )
-    graph_top = 440
-    graph_h = 170
+    _text(draw, (margin, 290), "Nächste 24 Stunden", f_med, anchor="la")
+    _text(draw, (right, 298), "mm/h · °C", f_tiny, anchor="ra")
+    graph_top = 350
+    graph_h = 110
     graph_bottom = graph_top + graph_h
-    draw.line(
-        [(margin, graph_bottom), (WIDTH - margin, graph_bottom)],
-        fill=LINE, width=2,
-    )
+    draw.line([(margin, graph_bottom), (right, graph_bottom)], fill=LINE, width=2)
 
     hours = fc.hourly_window(24)
     if hours:
@@ -428,51 +428,33 @@ def render_forecast(fc):
         for i in (0, len(hours) // 2, len(hours) - 1):
             if hours[i]["temp"] is not None:
                 _text(
-                    draw, (tx(i), ty(hours[i]["temp"]) - 8),
+                    draw, (tx(i), ty(hours[i]["temp"]) - 6),
                     f"{hours[i]['temp']:.0f}°", f_small, anchor="ms",
                 )
-            if i > 0 or True:
-                _text(
-                    draw, (tx(i), graph_bottom + 8),
-                    hours[i]["time"].strftime("%H"), f_small, anchor="ma",
-                )
+            _text(
+                draw, (tx(i), graph_bottom + 5),
+                hours[i]["time"].strftime("%H"), f_tiny, anchor="ma",
+            )
 
     # ---- daily rows
-    y = 660
-    draw.line([(margin, y - 14), (WIDTH - margin, y - 14)], fill=LINE, width=3)
+    y = 500
+    draw.line([(margin, y - 10), (right, y - 10)], fill=LINE, width=3)
     rows = fc.days()[:3]
-    row_h = (HEIGHT - y - 40) / max(len(rows), 1)
+    row_h = 32
     day_names = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
     for i, day in enumerate(rows):
-        ry = y + i * row_h
-        _text(
-            draw, (margin, ry + row_h / 2),
-            day_names[day["date"].weekday()], f_med, anchor="lm",
-        )
-        _draw_symbol_icon(draw, margin + 140, ry + row_h / 2, row_h * 0.42, day["symbol"])
-        _text(
-            draw, (margin + 220, ry + row_h / 2),
-            f"{day['tmax']:.0f}° / {day['tmin']:.0f}°",
-            f_med, anchor="lm",
-        )
+        ry = y + i * row_h + row_h / 2
+        _text(draw, (margin, ry), day_names[day["date"].weekday()],
+              f_small, anchor="lm")
+        _draw_symbol_icon(draw, margin + 85, ry, 12, day["symbol"])
+        _text(draw, (margin + 140, ry),
+              f"{day['tmax']:.0f}° / {day['tmin']:.0f}°", f_small, anchor="lm")
+        _text(draw, (right, ry), symbol_label(day["worst_symbol"]),
+              f_tiny, anchor="rm", fill=GREY)
         if day["precip"] >= 0.1:
-            _text(
-                draw, (WIDTH - margin - 110, ry + row_h / 2),
-                f"{day['precip']:.1f} mm", f_small, anchor="lm", fill=GREY,
-            )
-        _text(
-            draw, (WIDTH - margin, ry + row_h / 2),
-            symbol_label(day["worst_symbol"]), f_tiny, anchor="rm", fill=GREY,
-        )
+            _text(draw, (right - 130, ry), f"{day['precip']:.1f} mm",
+                  f_tiny, anchor="rm", fill=GREY)
 
-    # ---- footer
-    age = (datetime.now(timezone.utc) - fc.fetched_at).total_seconds() / 60
-    stamp = fc.fetched_at.astimezone(LOCAL_TZ).strftime("%H:%M")
-    _text(
-        draw, (margin, HEIGHT - 20),
-        f"GeoSphere Austria · Daten {stamp}" + (f" (+{age:.0f} min)" if age >= 1 else ""),
-        f_tiny, anchor="lm", fill=LIGHT_GREY,
-    )
-
-    # Rotate 90 degrees clockwise: portrait content -> 800x600 landscape panel.
+    # Rotate 90 degrees clockwise: landscape slide -> 600x800 portrait file
+    # (the Kindle Touch's native eips orientation).
     return img.transpose(Image.Transpose.ROTATE_270)

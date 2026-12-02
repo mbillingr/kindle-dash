@@ -27,16 +27,17 @@ python3 server/server.py
 
 - `GET /dashboard.png` — the weather forecast for the configured place,
   rendered live from [GeoSphere Austria's data hub](https://dataset.api.hub.geosphere.at/)
-  (hourly NWP grid forecast, ~2.5 days ahead). Content is designed as a
-  600×800 portrait slide and served rotated 90° CW as an 800×600 8-bit
-  grayscale PNG for `eips`.
+  (hourly NWP grid forecast, ~2.5 days ahead). The slide is designed as an
+  800×600 landscape layout and served rotated 90° CW as a 600×800 8-bit
+  grayscale PNG — the Kindle Touch's native `eips` orientation; readable when
+  the device is held landscape.
 - `GET /healthz` — "ok" when a slide is available.
 - `GET /` — status page: last fetch time, last error, cache TTL.
 
 Location and tuning (env vars or flags): `DASH_PLACE`/`--place`,
 `DASH_LAT`/`--lat`, `DASH_LON`/`--lon` (default: Linz Hauptbahnhof),
-`DASH_CACHE_TTL`/`--cache-ttl` (default: 900 s — the Kindle polls every
-5 min, so at most one API call per 3 refreshes). On fetch failure the server
+`DASH_CACHE_TTL`/`--cache-ttl` (default: 1800 s = 30 min, so the API is hit
+at most twice an hour regardless of poll rate). On fetch failure the server
 keeps serving the last good slide.
 
 Install as a service:
