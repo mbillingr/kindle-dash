@@ -4,7 +4,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/bin/python3 /opt/kindle-dash/server/server.py --place "Linz Hbf" --lat 48.2903 --lon 14.2919
+ExecStart=/usr/bin/python3 /opt/kindle-dash/server/server.py --place "Linz Hbf" --lat 48.2903 --lon 14.2919 --events-file /var/lib/kindle-dash/events.txt
 Restart=on-failure
 User=nobody
 # nobody may not read a root-only dir; keep /var/lib/kindle-dash world-readable

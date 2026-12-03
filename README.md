@@ -8,6 +8,10 @@ Repurposing my old Kindle Touch as an e-ink dashboard.
 - `server/server.py` — stdlib + Pillow HTTP server that generates a weather
   forecast slide from GeoSphere Austria open data (runs on the Raspberry Pi)
 - `server/weather.py` — forecast fetch (GeoSphere `nwp-v2-1h-1km`) + rendering
+  (weather graph, calendar box, battery indicator)
+- `server/events.py` — calendar events: plain-text store, parser and
+  change-watching loader
+- `events.txt` — the calendar events (default location; see below)
 - `server/kindle-dash.service` — systemd unit for the server
 - `kindle/refresh.sh` — canonical Kindle-side refresh script (deploy to `/mnt/us/bin/refresh.sh`, run via cron)
 
@@ -15,8 +19,33 @@ Repurposing my old Kindle Touch as an e-ink dashboard.
 
 1. Basic infrastructure — server + display loop (done)
 2. Weather forecast slide (current/min/max, rain, wind, cloud cover, multi-day graph) — done
-3. Calendar slide (today's events, next N events, QR code to an add-event page)
-   — the weather slide already reserves the top-right 400×400 area for it
+3. Calendar slide — events display done (today/tomorrow/future from
+   `events.txt`, rendered in the top-right box with a reserved corner for the
+   QR code); QR-code add-event flow still open
+4. QR code → add-event page
+
+## Calendar events
+
+Events live in a plain text file, one per line, easy to edit with any editor:
+
+```
+# JJJJ-MM-TT [HH:MM] text
+2026-02-05 14:30 Zahnarzt
+2026-02-06 Gartenmarkt        <- no time: all-day
+```
+
+- `#` comments and blank lines are ignored; events before today are not shown.
+- The box shows today's events as small cards (time + text; past ones greyed
+  out), then tomorrow's if space remains, then future events as date + text
+  rows. Overflow is summarised as `+N weitere`. The bottom-right corner square
+  is reserved for a future add-event QR code.
+- Location: `--events-file` / `$DASH_EVENTS_FILE` (default `events.txt` in the
+  server's working directory; the systemd unit uses
+  `/var/lib/kindle-dash/events.txt`). The file is re-read whenever it changes
+  — edits appear on the next slide refresh without restarting the server. A
+  missing file is created with a commented template; unparseable lines are
+  skipped and reported on the status page.
+
 
 ## Quickstart (server)
 
@@ -26,8 +55,9 @@ sudo apt install python3-pil        # Pillow; fonts-dejavu-core for the labels
 python3 server/server.py
 ```
 
-- `GET /dashboard.png` — the weather forecast for the configured place,
-  rendered live from [GeoSphere Austria's data hub](https://dataset.api.hub.geosphere.at/)
+- `GET /dashboard.png` — the weather forecast for the configured place plus
+  the calendar box, rendered live from
+  [GeoSphere Austria's data hub](https://dataset.api.hub.geosphere.at/)
   (hourly NWP grid forecast, ~2.5 days ahead). The slide is designed as an
   800×600 landscape layout and served rotated 90° CW as a 600×800 8-bit
   grayscale PNG — the Kindle Touch's native `eips` orientation; readable when
@@ -36,13 +66,15 @@ python3 server/server.py
   renders a battery indicator on the slide and lists the last reading on the
   status page.
 - `GET /healthz` — "ok" when a slide is available.
-- `GET /` — status page: last fetch time, last error, cache TTL.
+- `GET /` — status page: last fetch time, last error, cache TTL, calendar
+  events (count, file location, parse warnings).
 
 Location and tuning (env vars or flags): `DASH_PLACE`/`--place`,
 `DASH_LAT`/`--lat`, `DASH_LON`/`--lon` (default: Linz Hauptbahnhof),
 `DASH_CACHE_TTL`/`--cache-ttl` (default: 1800 s = 30 min, so the API is hit
-at most twice an hour regardless of poll rate). On fetch failure the server
-keeps serving the last good slide.
+at most twice an hour regardless of poll rate),
+`DASH_EVENTS_FILE`/`--events-file` (default: `events.txt`, see above). On
+fetch failure the server keeps serving the last good slide.
 
 Install as a service:
 

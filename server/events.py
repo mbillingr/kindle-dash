@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Calendar events for kindle-dash.
+
+Events live in a plain text file, one per line, so they can be edited with
+any editor (location: --events-file / $DASH_EVENTS_FILE):
+
+    # comment or blank line
+    2026-02-05 14:30 Zahnarzt
+    2026-02-06 Gartenmarkt        <- no time: all-day
+
+The file is re-read whenever its mtime or size changes, so edits show up on
+the next slide render without restarting the server. Events dated before
+today are ignored at render time.
+"""
+
+import os
+import re
+from datetime import date, timedelta
+
+LINE_RE = re.compile(
+    r"^\s*(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{1,2}):(\d{2}))?\s+(.+?)\s*$"
+)
+
+TEMPLATE = """\
+# kindle-dash events — one per line: JJJJ-MM-TT [HH:MM] text
+# Lines starting with '#' and blank lines are ignored. Omit the time for
+# all-day events. Events before today are not shown. Examples:
+#2026-02-05 14:30 Zahnarzt
+#2026-02-06 Gartenmarkt
+"""
+
+
+class Event:
+    """One calendar entry: a local date, optional minute-of-day, and text."""
+
+    __slots__ = ("date", "minute", "text")
+
+    def __init__(self, d, minute, text):
+        self.date = d
+        self.minute = minute  # minutes after midnight, or None for all-day
+        self.text = text
+
+    @property
+    def sort_key(self):
+        # all-day events first within a day, then chronological
+        return (self.date, 0 if self.minute is None else 1, self.minute or 0)
+
+    def is_past(self, now):
+        """True when the event is over (or from an earlier day)."""
+        if self.date < now.date():
+            return True
+        if self.date > now.date() or self.minute is None:
+            return False
+        return now.hour * 60 + now.minute >= self.minute
+
+    def time_label(self):
+        """'HH:MM', or None for all-day events."""
+        if self.minute is None:
+            return None
+        return f"{self.minute // 60:02d}:{self.minute % 60:02d}"
+
+    def __repr__(self):
+        return f"Event({self.date} {self.time_label() or 'all-day'} {self.text!r})"
+
+
+def parse_line(line):
+    """Parse one event line; returns (Event, None) or (None, error string)."""
+    stripped = line.strip()
+    m = LINE_RE.match(line)
+    if not m:
+        return None, f"cannot parse {stripped!r}"
+    y, mo, d, hh, mm, text = m.groups()
+    try:
+        d = date(int(y), int(mo), int(d))
+    except ValueError:
+        return None, f"bad date in {stripped!r}"
+    minute = None
+    if hh is not None:
+        hh, mm = int(hh), int(mm)
+        if hh > 23 or mm > 59:
+            return None, f"bad time in {stripped!r}"
+        minute = hh * 60 + mm
+    return Event(d, minute, text), None
+
+
+def load_events(path):
+    """Read and parse the events file.
+
+    Returns (events sorted chronologically, list of warning strings). A
+    missing file is created from a template once (best effort); unreadable
+    files yield no events so the slide keeps working.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except FileNotFoundError:
+        try:
+            with open(path, "x", encoding="utf-8") as fh:
+                fh.write(TEMPLATE)
+        except OSError:
+            pass
+        return [], []
+    except OSError as exc:
+        return [], [f"cannot read {path}: {exc}"]
+
+    events, warnings = [], []
+    for n, line in enumerate(lines, 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        ev, err = parse_line(line)
+        if ev is None:
+            warnings.append(f"line {n}: {err}")
+        else:
+            events.append(ev)
+    events.sort(key=lambda e: e.sort_key)
+    return events, warnings
+
+
+def bucket(events, now):
+    """Split events relative to `now` into (today, tomorrow, later).
+
+    Events dated before today are dropped; today's list still contains those
+    already over (the slide de-emphasizes them).
+    """
+    today = now.date()
+    tomorrow = today + timedelta(days=1)
+    return (
+        [e for e in events if e.date == today],
+        [e for e in events if e.date == tomorrow],
+        [e for e in events if e.date > tomorrow],
+    )
+
+
+class Calendar:
+    """Watches the events file and re-reads it only when it changes."""
+
+    def __init__(self, path):
+        self.path = path
+        self._stamp = None  # (mtime_ns, size) at the last load
+        self.events = []
+        self.warnings = []
+
+    def signature(self):
+        """Cheap identity of the file contents, or None if unreachable."""
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    def refresh(self):
+        """Re-read the file if it changed; returns the current events."""
+        sig = self.signature()
+        if sig == self._stamp:
+            return self.events
+        self.events, self.warnings = load_events(self.path)
+        self._stamp = self.signature()
+        return self.events

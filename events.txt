@@ -1,0 +1,7 @@
+# kindle-dash events — one per line: JJJJ-MM-TT [HH:MM] text
+# Lines starting with '#' and blank lines are ignored. Omit the time for
+# all-day events. Events before today are not shown. Examples:
+#2026-12-05 14:30 Zahnarzt
+#2026-12-03 07:00 Aufstehen
+#2026-12-03 Gartenmarkt
+#2026-12-03 19:00 Sport

@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""kindle-dash server: serves a generated weather slide for an e-ink Kindle.
+"""kindle-dash server: serves a generated dashboard slide for an e-ink Kindle.
 
 Endpoints:
-  GET /dashboard.png  -> the weather forecast, rendered live from GeoSphere
-                         Austria's open data API: an 800x600 landscape slide
-                         rotated 90 degrees CW into a 600x800 portrait PNG
-                         (the Kindle Touch's native eips orientation).
-                         The Kindle appends its battery state as query params
-                         (?batt=NN&charging=0|1), rendered as an indicator on
-                         the slide and shown on the status page.
+  GET /dashboard.png  -> weather forecast (live from GeoSphere Austria's open
+                         data API) plus the calendar box, as an 800x600
+                         landscape slide rotated 90 degrees CW into a 600x800
+                         portrait PNG (the Kindle Touch's native eips
+                         orientation). The Kindle appends its battery state as
+                         query params (?batt=NN&charging=0|1), rendered as an
+                         indicator on the slide and shown on the status page.
                          Responses are cached for --cache-ttl seconds (per
                          battery state) so the hourly polls do not hammer
-                         the API.
+                         the API; editing the events file triggers a
+                         re-render immediately.
   GET /healthz        -> "ok" if a slide is available.
   GET /               -> simple status page.
 
@@ -31,6 +32,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
+from events import Calendar
 from weather import Forecast, render_forecast
 
 DEFAULT_PLACE = "Linz Hbf"
@@ -63,18 +65,20 @@ def parse_battery(query):
 
 
 class WeatherSlide:
-    """Fetches, renders and caches the weather slide."""
+    """Fetches, renders and caches the dashboard slide."""
 
-    def __init__(self, place, lat, lon, ttl_s=DEFAULT_TTL_S):
+    def __init__(self, place, lat, lon, ttl_s=DEFAULT_TTL_S, calendar=None):
         self.place = place
         self.lat = lat
         self.lon = lon
         self.ttl_s = ttl_s
+        self.calendar = calendar  # events.Calendar, or None
         self.lock = threading.Lock()
         self.png = None  # last successfully rendered bytes
         self.fetched_at = None  # aware UTC datetime of the last successful fetch
         self.rendered_at = None  # unix time of the last render
         self.batt = None  # (level, charging) the cached slide was rendered with
+        self.events_sig = calendar.signature() if calendar else None
         self.last_error = None
 
     def _fresh(self):
@@ -89,17 +93,27 @@ class WeatherSlide:
 
         Serves the cache while fresh; on fetch failure falls back to the last
         good slide at any age. Raises only when there is nothing to serve.
-        The battery state reported by the Kindle is part of the cache key, so
-        a changed reading triggers a re-render even within the TTL.
+        The battery state reported by the Kindle and the events file
+        signature are part of the cache key, so either change triggers a
+        re-render even within the TTL.
         """
         with self.lock:
             if batt is _UNSET:
                 batt = self.batt
-            if self._fresh() and self.batt == batt:
+            events_sig = self.calendar.signature() if self.calendar else None
+            if (
+                self._fresh()
+                and self.batt == batt
+                and events_sig == self.events_sig
+            ):
                 return self.png, self.fetched_at
             try:
                 fc = Forecast.fetch(self.place, self.lat, self.lon)
-                img = render_forecast(fc, battery=batt)
+                events = self.calendar.refresh() if self.calendar else None
+                self.events_sig = (
+                    self.calendar.signature() if self.calendar else None
+                )
+                img = render_forecast(fc, battery=batt, events=events)
                 buf = io.BytesIO()
                 img.save(buf, format="PNG", optimize=True)
                 data = buf.getvalue()
@@ -195,6 +209,7 @@ class DashHandler(BaseHTTPRequestHandler):
 <a href="https://dataset.api.hub.geosphere.at/">GeoSphere Austria Data Hub</a>.</p>
 <p>Last successful fetch: {age_s}. Last error: {err}</p>
 <p>Kindle battery: {batt_s}</p>
+<p>{self._events_line()}</p>
 <p>Slide endpoint: <a href="/dashboard.png">/dashboard.png</a>
 (cache TTL {self.slide.ttl_s}s).</p>
 <p>Server time: {email.utils.formatdate(time.time(), usegmt=True)}</p>
@@ -206,6 +221,17 @@ class DashHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _events_line(self):
+        cal = self.slide.calendar
+        if cal is None:
+            return "Events: not configured"
+        line = f"Events: {len(cal.events)} from {html.escape(cal.path)}"
+        if cal.warnings:
+            tail = "; ".join(cal.warnings[-3:])
+            line += f'<br><span style="color: #a00">Parse warnings: ' \
+                    f"{html.escape(tail)}</span>"
+        return line
+
     def log_message(self, fmt, *args):
         # quiet by default; /dashboard.png hits every few minutes
         pass
@@ -214,9 +240,11 @@ class DashHandler(BaseHTTPRequestHandler):
 def serve(slide, host, port):
     DashHandler.slide = slide
     httpd = ThreadingHTTPServer((host, port), DashHandler)
+    cal = f", events from {slide.calendar.path}" if slide.calendar else ""
     print(
         f"kindle-dash serving weather for {slide.place} "
-        f"({slide.lat:.4f},{slide.lon:.4f}) on http://{host}:{port}/dashboard.png",
+        f"({slide.lat:.4f},{slide.lon:.4f}){cal} "
+        f"on http://{host}:{port}/dashboard.png",
         flush=True,
     )
     try:
@@ -253,6 +281,12 @@ def main(argv=None):
         help="seconds to reuse a fetched forecast (default: 1800)",
     )
     parser.add_argument(
+        "--events-file",
+        default=os.environ.get("DASH_EVENTS_FILE", "events.txt"),
+        help="calendar events, one 'JJJJ-MM-TT [HH:MM] text' per line "
+        "(default: events.txt or $DASH_EVENTS_FILE); re-read on change",
+    )
+    parser.add_argument(
         "--host",
         default=os.environ.get("DASH_HOST", "0.0.0.0"),
         help="bind address (default: 0.0.0.0)",
@@ -264,7 +298,10 @@ def main(argv=None):
         help="port (default: 8000 or $DASH_PORT)",
     )
     args = parser.parse_args(argv)
-    slide = WeatherSlide(args.place, args.lat, args.lon, args.cache_ttl)
+    calendar = Calendar(args.events_file)
+    slide = WeatherSlide(
+        args.place, args.lat, args.lon, args.cache_ttl, calendar=calendar,
+    )
     serve(slide, args.host, args.port)
 
 

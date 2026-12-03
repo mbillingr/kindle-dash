@@ -15,6 +15,7 @@ import math
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
+from events import bucket
 from PIL import Image, ImageDraw, ImageFont
 
 API_URL = (
@@ -212,8 +213,8 @@ GREY = 80
 LIGHT_GREY = 150
 LINE = 180
 
-# Top-right rectangle reserved for the upcoming calendar slide (README
-# roadmap 3); weather content stays left of / below it.
+# Top-right rectangle used by the calendar (events.py data, render_calendar);
+# weather content stays left of / below it.
 CALENDAR_W = 500
 CALENDAR_H = 400
 
@@ -356,6 +357,142 @@ def _draw_symbol_icon(draw, cx, cy, r, code):
         bolt()
 
 
+# --------------------------------------------------------------- calendar
+
+CAL_QR = 96  # side of the corner square reserved for the add-event QR code
+CAL_PAD = 14
+CAL_TIME_COL = 96  # width of the time column inside an event card
+
+_WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+
+
+def _date_label(d):
+    return f"{_WEEKDAYS[d.weekday()]}, {d.day:02d}.{d.month:02d}."
+
+
+def _truncate(draw, s, font, max_w):
+    if draw.textlength(s, font=font) <= max_w:
+        return s
+    while s and draw.textlength(s + "…", font=font) > max_w:
+        s = s[:-1]
+    return s + "…"
+
+
+def _draw_qr_placeholder(draw, x0, y0, x1, y1):
+    """Empty corner square kept free for the future add-event QR code."""
+    draw.rectangle([x0, y0, x1, y1], outline=LIGHT_GREY, width=2)
+    _text(
+        draw, ((x0 + x1) / 2, (y0 + y1) / 2), "QR",
+        _font(26), anchor="mm", fill=LIGHT_GREY,
+    )
+
+
+def _draw_event_card(draw, x, y, w, h, ev, past):
+    """Small card with the time on the left and the text next to it.
+
+    Past events drop the border and go grey so upcoming ones stand out.
+    """
+    if not past:
+        draw.rounded_rectangle(
+            [x, y, x + w, y + h], radius=10, outline=LINE, width=2,
+        )
+    time_col = LIGHT_GREY if past else GREY
+    _text(
+        draw, (x + 16, y + h / 2), ev.time_label() or "–",
+        _font(28, bold=True), anchor="lm", fill=time_col,
+    )
+    tx = x + 16 + CAL_TIME_COL
+    lines = _wrap(draw, ev.text, _font(26), x + w - 16 - tx, 2)
+    fill = LIGHT_GREY if past else 0
+    if len(lines) == 1:
+        _text(draw, (tx, y + h / 2), lines[0], _font(26), anchor="lm", fill=fill)
+    else:
+        for line, ly in zip(lines, (y + 15, y + h - 15)):
+            _text(draw, (tx, ly), line, _font(26), anchor="lm", fill=fill)
+
+
+def _draw_later_row(draw, x, y_center, w, ev):
+    """One-line row for an event beyond tomorrow: date and text, no time."""
+    f_date = _font(26, bold=True)
+    date_s = _date_label(ev.date)
+    _text(draw, (x, y_center), date_s, f_date, anchor="lm", fill=GREY)
+    dx = x + draw.textlength(date_s, font=f_date) + 14
+    f = _font(26)
+    _text(draw, (dx, y_center), _truncate(draw, ev.text, f, x + w - dx), f,
+          anchor="lm")
+
+
+def render_calendar(draw, box, events, now):
+    """Render events into the reserved top-right box of the weather slide.
+
+    box is (left, top, right, bottom). Today's events come first as small
+    cards (time + text; past ones greyed out), then tomorrow's if space
+    remains, then future events as date + text rows. A corner square stays
+    reserved for the future add-event QR code. Rows that no longer fit are
+    summarised as '+N weitere'.
+    """
+    left, top, right, bottom = box
+    x = left + CAL_PAD
+    qr_left = right - 8 - CAL_QR
+    qr_top = bottom - 8 - CAL_QR
+    qr_box = (qr_left, qr_top, right - 8, bottom - 8)
+
+    if not events:
+        _text(
+            draw, ((left + right) / 2, (top + bottom) / 2), "Keine Termine",
+            _font(30), anchor="mm", fill=LIGHT_GREY,
+        )
+        _draw_qr_placeholder(draw, *qr_box)
+        return
+
+    today, tomorrow, later = bucket(events, now)
+    rows = []  # (kind, payload, is_past)
+    if today:
+        rows.append(("header", "Heute", None))
+        rows += [("card", ev, ev.is_past(now)) for ev in today]
+    if tomorrow:
+        rows.append(("header", "Morgen", None))
+        rows += [("card", ev, False) for ev in tomorrow]
+    rows += [("later", ev, None) for ev in later]
+
+    HEADER_H, CARD_H, CARD_GAP, LATER_H = 44, 56, 8, 34
+
+    def row_h(kind):
+        if kind == "card":
+            return CARD_H + CARD_GAP
+        return HEADER_H if kind == "header" else LATER_H
+
+    # layout pass: keep rows until the box is full, count the overflow
+    y = top + 8
+    limit = bottom - 10
+    placed, skipped = [], 0
+    for i, (kind, payload, past) in enumerate(rows):
+        h = row_h(kind)
+        if y + h > limit:
+            skipped = len(rows) - i
+            break
+        placed.append((kind, payload, past, y, h))
+        y += h
+    overflow_y = y
+
+    for kind, payload, past, ry, h in placed:
+        # rows reaching into the QR corner give way to it
+        w = (qr_left - 12 - x) if ry + h > qr_top - 6 else right - 10 - x
+        if kind == "header":
+            _text(draw, (x, ry + 4), payload, _font(30, bold=True),
+                  anchor="la")
+        elif kind == "card":
+            _draw_event_card(draw, x, ry, w, CARD_H, payload, past)
+        else:
+            _draw_later_row(draw, x, ry + LATER_H / 2, w, payload)
+
+    if skipped:
+        _text(draw, (x, overflow_y + 2), f"+{skipped} weitere", _font(24),
+              anchor="la", fill=LIGHT_GREY)
+
+    _draw_qr_placeholder(draw, *qr_box)
+
+
 def _draw_battery_indicator(draw, x_right, y_center, level, charging):
     """Battery icon plus percentage, right-aligned at (x_right, y_center).
 
@@ -390,12 +527,13 @@ def _draw_battery_indicator(draw, x_right, y_center, level, charging):
     )
 
 
-def render_forecast(fc, battery=None):
+def render_forecast(fc, battery=None, events=None):
     """Render a Forecast as a 600x800 PNG (bytes): an 800x600 landscape
     slide rotated 90 degrees clockwise.
 
     battery: (level, charging) as reported by the Kindle, or None to omit
-    the battery indicator.
+    the battery indicator. events: list of events.Event for the calendar
+    box (empty/None draws the empty-state placeholder).
     """
     img = Image.new("L", (WIDTH, HEIGHT), BG)
     draw = ImageDraw.Draw(img)
@@ -544,22 +682,19 @@ def render_forecast(fc, battery=None):
                 hours[i]["time"].strftime("%H"), f_tiny, anchor="ma",
             )
 
-    # ---- calendar square (top right): reserved for the calendar slide
-    # (README roadmap 3), shown as a faint placeholder until then.
+    # ---- calendar square (top right): today's and upcoming events, with a
+    # corner reserved for the future add-event QR code.
     draw.line([(calendar_left, 0), (calendar_left, calendar_bottom)],
               fill=LINE, width=3)
     draw.line([(calendar_left, calendar_bottom), (right, calendar_bottom)],
               fill=LINE, width=3)
-    _text(
-        draw,
-        ((calendar_left + right) / 2, calendar_bottom / 2 - 5),
-        "Kalender",
-        f_tiny, anchor="mm", fill=LIGHT_GREY,
+    render_calendar(
+        draw, (calendar_left, 0, right, calendar_bottom), events or [],
+        now_local,
     )
 
     # ---- battery indicator (reported by the Kindle in the request); sits in
-    # the top-right corner of the reserved calendar square — move it when the
-    # calendar slide fills that area.
+    # the top-right corner above the calendar's first card row.
     if battery is not None:
         level, charging = battery
         _draw_battery_indicator(draw, right - 5, 22, level, charging)
