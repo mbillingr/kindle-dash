@@ -75,6 +75,7 @@ class WeatherSlide:
         self.calendar = calendar  # events.Calendar, or None
         self.lock = threading.Lock()
         self.png = None  # last successfully rendered bytes
+        self.forecast = None  # last fetched Forecast, reused for re-renders
         self.fetched_at = None  # aware UTC datetime of the last successful fetch
         self.rendered_at = None  # unix time of the last render
         self.batt = None  # (level, charging) the cached slide was rendered with
@@ -88,6 +89,18 @@ class WeatherSlide:
             and (time.time() - self.rendered_at) < self.ttl_s
         )
 
+    def _forecast(self):
+        """Return a forecast, refetching only when older than the TTL.
+
+        Battery and calendar changes need a re-render, not new weather
+        data — the API is only hit once per TTL.
+        """
+        fc = self.forecast
+        if fc is None or (time.time() - fc.fetched_at.timestamp()) >= self.ttl_s:
+            fc = Forecast.fetch(self.place, self.lat, self.lon)
+            self.forecast = fc
+        return fc
+
     def current(self, batt=_UNSET):
         """Return (png bytes, fetch time) for the current slide.
 
@@ -95,7 +108,8 @@ class WeatherSlide:
         good slide at any age. Raises only when there is nothing to serve.
         The battery state reported by the Kindle and the events file
         signature are part of the cache key, so either change triggers a
-        re-render even within the TTL.
+        re-render even within the TTL — from the cached forecast, without
+        hitting the weather API again.
         """
         with self.lock:
             if batt is _UNSET:
@@ -108,7 +122,7 @@ class WeatherSlide:
             ):
                 return self.png, self.fetched_at
             try:
-                fc = Forecast.fetch(self.place, self.lat, self.lon)
+                fc = self._forecast()
                 events = self.calendar.refresh() if self.calendar else None
                 self.events_sig = (
                     self.calendar.signature() if self.calendar else None

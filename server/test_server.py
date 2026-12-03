@@ -293,7 +293,7 @@ class TestCalendarRender(unittest.TestCase):
 
 
 class TestSlideCacheWithEvents(unittest.TestCase):
-    def test_event_file_change_triggers_rerender(self):
+    def test_event_file_change_rerenders_without_refetch(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "events.txt")
             with open(path, "w", encoding="utf-8") as fh:
@@ -301,15 +301,32 @@ class TestSlideCacheWithEvents(unittest.TestCase):
             cal = Calendar(path)
             slide = WeatherSlide("T", 48.0, 14.0, ttl_s=3600, calendar=cal)
             with mock.patch("server.Forecast") as fc:
-                fc.fetch.return_value = synthetic_forecast()
+                fresh = synthetic_forecast()
+                fresh.fetched_at = datetime.now(UTC)
+                fc.fetch.return_value = fresh
+                first, _ = slide.current()
                 slide.current()
-                first = fc.fetch.call_count
-                slide.current()
-                self.assertEqual(fc.fetch.call_count, first)  # cached
-                # editing the file bumps its mtime -> re-render
+                self.assertEqual(fc.fetch.call_count, 1)  # cached
+                # editing the file bumps its mtime -> re-render from the
+                # cached forecast, no second API hit
+                tomorrow = (date.today() + timedelta(days=1)).isoformat()
+                with open(path, "a", encoding="utf-8") as fh:
+                    fh.write(f"{tomorrow} Gartenmarkt\n")
                 os.utime(path, (time.time() + 5, time.time() + 5))
-                slide.current()
-                self.assertEqual(fc.fetch.call_count, first + 1)
+                second, _ = slide.current()
+                self.assertEqual(fc.fetch.call_count, 1)
+                self.assertNotEqual(first, second)
+
+    def test_battery_change_rerenders_without_refetch(self):
+        slide = WeatherSlide("T", 48.0, 14.0, ttl_s=3600)
+        with mock.patch("server.Forecast") as fc:
+            fresh = synthetic_forecast()
+            fresh.fetched_at = datetime.now(UTC)
+            fc.fetch.return_value = fresh
+            first, _ = slide.current((80, False))
+            second, _ = slide.current((40, False))
+            self.assertEqual(fc.fetch.call_count, 1)
+            self.assertNotEqual(first, second)
 
 
 if __name__ == "__main__":
