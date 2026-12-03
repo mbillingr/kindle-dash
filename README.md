@@ -7,8 +7,10 @@ Repurposing my old Kindle Touch as an e-ink dashboard.
 - `docs/kindle-jailbreak.md` — jailbreak, SSH and `eips` setup log (done)
 - `server/server.py` — stdlib + Pillow HTTP server that generates a weather
   forecast slide from GeoSphere Austria open data (runs on the Raspberry Pi)
-- `server/weather.py` — forecast fetch (GeoSphere `nwp-v2-1h-1km`) + rendering
-  (weather graph, calendar box, battery indicator)
+- `server/forecast.py` — forecast fetch (GeoSphere `nwp-v2-1h-1km`) and
+  hourly data model
+- `server/slide.py` — slide rendering (weather graph, calendar box, battery
+  indicator) to the rotated grayscale PNG
 - `server/events.py` — calendar events: plain-text store, parser and
   change-watching loader
 - `events.txt` — the calendar events (default location; see below)

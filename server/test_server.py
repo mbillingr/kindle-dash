@@ -1,4 +1,3 @@
-import io
 import os
 import struct
 import sys
@@ -9,17 +8,16 @@ from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from weather import (  # noqa: E402
-    Forecast,
+from forecast import Forecast, symbol_label  # noqa: E402
+from slide import (  # noqa: E402
     LIGHT_GREY,
     LINE,
     _draw_battery_indicator,
     render_calendar,
-    render_forecast,
-    symbol_label,
+    render_png,
 )
 from events import Calendar, Event, bucket, load_events, parse_line  # noqa: E402
-from server import WeatherSlide, parse_battery  # noqa: E402
+from server import Dashboard, parse_battery  # noqa: E402
 
 from PIL import Image, ImageDraw  # noqa: E402
 
@@ -41,43 +39,26 @@ def png_is_grayscale(data):
 
 
 def synthetic_forecast(fetched_at=None):
-    """Two days of hourly data so both the graph and day rows render."""
+    """Two days of hourly data for the graph."""
     start = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
     n = 48
     timestamps = [start + timedelta(hours=i) for i in range(n)]
     series = {
         "2t": [5.0 + i % 10 for i in range(n)],
         "tp": [0.0] * n,
-        "tcc": [50.0] * n,
         "sy": [3] * n,
         "10u": [2.0] * n,
         "10v": [0.0] * n,
         "10fg": [8.0] * n,
     }
-    return Forecast("Test", fetched_at or start, timestamps, series)
-
-
-def render_to_png_bytes(fc, battery=None, events=None):
-    img = render_forecast(fc, battery=battery, events=events)
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
+    return Forecast(fetched_at or start, timestamps, series)
 
 
 class TestForecastAggregation(unittest.TestCase):
-    def test_days_groups_by_local_date(self):
-        fc = synthetic_forecast()
-        days = fc.days()
-        # 12:00 UTC = 13:00 Vienna; 48 h span three local calendar days.
-        self.assertEqual(len(days), 3)
-        self.assertEqual(days[0]["tmin"], 5.0)
-        self.assertEqual(days[0]["tmax"], 14.0)
-        self.assertAlmostEqual(days[0]["precip"], 0.0)
-
     def test_current_and_window_skip_the_past(self):
         fc = synthetic_forecast()
         # fetched_at is 12:00 UTC; pretend "now" is 15:00 UTC.
-        with mock.patch("weather.datetime") as dt:
+        with mock.patch("forecast.datetime") as dt:
             dt.now.return_value = datetime(2026, 12, 2, 15, 0, tzinfo=UTC)
             cur = fc.current()
             self.assertEqual(cur["time"].hour, 16)  # 15:00 UTC -> 16:00 Vienna
@@ -94,14 +75,14 @@ class TestForecastAggregation(unittest.TestCase):
 
 class TestRender(unittest.TestCase):
     def test_png_is_600x800_grayscale(self):
-        data = render_to_png_bytes(synthetic_forecast())
+        data = render_png(synthetic_forecast())
         self.assertEqual(png_size(data), (600, 800))
         self.assertTrue(png_is_grayscale(data))
 
     def test_renders_with_no_current_conditions(self):
         fc = synthetic_forecast()
         fc.hours = []  # degenerate: nothing fetched
-        data = render_to_png_bytes(fc)
+        data = render_png(fc)
         self.assertEqual(png_size(data), (600, 800))
 
 
@@ -142,8 +123,8 @@ class TestBattery(unittest.TestCase):
         )
         self.assertTrue(any(diffs))
 
-    def test_render_forecast_accepts_battery(self):
-        data = render_to_png_bytes(synthetic_forecast(), battery=(73, True))
+    def test_render_png_accepts_battery(self):
+        data = render_png(synthetic_forecast(), battery=(73, True))
         self.assertEqual(png_size(data), (600, 800))
         self.assertTrue(png_is_grayscale(data))
 
@@ -282,13 +263,13 @@ class TestCalendarRender(unittest.TestCase):
         region = img.crop((314, 0, 770, 400))
         self.assertLess(min(region.getdata()), 100)
 
-    def test_render_forecast_with_events(self):
-        data = render_to_png_bytes(synthetic_forecast(),
+    def test_render_png_with_events(self):
+        data = render_png(synthetic_forecast(),
                                    events=[ev(2, 15), ev(3), ev(10)])
         self.assertEqual(png_size(data), (600, 800))
         self.assertTrue(png_is_grayscale(data))
         # differs from the render without events
-        self.assertNotEqual(data, render_to_png_bytes(synthetic_forecast()))
+        self.assertNotEqual(data, render_png(synthetic_forecast()))
 
 
 class TestSlideCacheWithEvents(unittest.TestCase):
@@ -298,33 +279,33 @@ class TestSlideCacheWithEvents(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write("2026-02-05 14:30 Zahnarzt\n")
             cal = Calendar(path)
-            slide = WeatherSlide("T", 48.0, 14.0, ttl_s=3600, calendar=cal)
+            slide = Dashboard("T", 48.0, 14.0, ttl_s=3600, calendar=cal)
             with mock.patch("server.Forecast") as fc:
                 fc.fetch.return_value = synthetic_forecast(datetime.now(UTC))
-                first, _ = slide.current()
-                slide.current()
+                first = slide.current(None)
+                slide.current(None)
                 self.assertEqual(fc.fetch.call_count, 1)  # cached
                 # the edit is picked up from the cached forecast,
                 # no second API hit
                 tomorrow = (date.today() + timedelta(days=1)).isoformat()
                 with open(path, "a", encoding="utf-8") as fh:
                     fh.write(f"{tomorrow} Gartenmarkt\n")
-                second, _ = slide.current()
+                second = slide.current(None)
                 self.assertEqual(fc.fetch.call_count, 1)
                 self.assertNotEqual(first, second)
 
     def test_battery_change_rerenders_without_refetch(self):
-        slide = WeatherSlide("T", 48.0, 14.0, ttl_s=3600)
+        slide = Dashboard("T", 48.0, 14.0, ttl_s=3600)
         with mock.patch("server.Forecast") as fc:
             fc.fetch.return_value = synthetic_forecast(datetime.now(UTC))
-            first, _ = slide.current((80, False))
-            second, _ = slide.current((40, False))
+            first = slide.current((80, False))
+            second = slide.current((40, False))
             self.assertEqual(fc.fetch.call_count, 1)
             self.assertNotEqual(first, second)
 
     def test_forecast_refetched_after_ttl_despite_rerenders(self):
         ttl, t0 = 3600, 1_800_000_000
-        slide = WeatherSlide("T", 48.0, 14.0, ttl_s=ttl)
+        slide = Dashboard("T", 48.0, 14.0, ttl_s=ttl)
         with mock.patch("server.Forecast") as fc, \
                 mock.patch("server.time.time") as now:
             fc.fetch.return_value = synthetic_forecast(

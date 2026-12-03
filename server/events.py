@@ -154,5 +154,5 @@ class Calendar:
         if sig == self._stamp:
             return self.events
         self.events, self.warnings = load_events(self.path)
-        self._stamp = self.signature()
+        self._stamp = sig
         return self.events
