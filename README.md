@@ -43,9 +43,8 @@ Events live in a plain text file, one per line, easy to edit with any editor:
   server's working directory; the systemd unit uses
   `/var/lib/kindle-dash/events.txt`). The file is re-read whenever it changes
   — edits appear on the next slide refresh without restarting the server
-  (the slide is re-rendered from the cached forecast; the weather API is
-  only hit once per cache TTL). A
-  missing file is created with a commented template; unparseable lines are
+  (the weather forecast is cached; the slide itself is re-rendered on every
+  request). A missing file is created with a commented template; unparseable lines are
   skipped and reported on the status page.
 
 

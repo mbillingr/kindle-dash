@@ -65,7 +65,7 @@ def parse_battery(query):
 
 
 class WeatherSlide:
-    """Fetches, renders and caches the dashboard slide."""
+    """Renders the dashboard slide; only the weather forecast is cached."""
 
     def __init__(self, place, lat, lon, ttl_s=DEFAULT_TTL_S, calendar=None):
         self.place = place
@@ -74,67 +74,32 @@ class WeatherSlide:
         self.ttl_s = ttl_s
         self.calendar = calendar  # events.Calendar, or None
         self.lock = threading.Lock()
+        self.forecast = None  # last fetched Forecast, reused until the TTL
         self.png = None  # last successfully rendered bytes
-        self.forecast = None  # last fetched Forecast, reused for re-renders
-        self.fetched_at = None  # aware UTC datetime of the last successful fetch
-        self.rendered_at = None  # unix time of the last render
-        self.batt = None  # (level, charging) the cached slide was rendered with
-        self.events_sig = calendar.signature() if calendar else None
+        self.fetched_at = None  # aware UTC fetch time of the forecast in png
+        self.batt = None  # (level, charging) the last slide was rendered with
         self.last_error = None
-
-    def _fresh(self):
-        return (
-            self.png is not None
-            and self.fetched_at is not None
-            and (time.time() - self.rendered_at) < self.ttl_s
-        )
-
-    def _forecast(self):
-        """Return a forecast, refetching only when older than the TTL.
-
-        Battery and calendar changes need a re-render, not new weather
-        data — the API is only hit once per TTL.
-        """
-        fc = self.forecast
-        if fc is None or (time.time() - fc.fetched_at.timestamp()) >= self.ttl_s:
-            fc = Forecast.fetch(self.place, self.lat, self.lon)
-            self.forecast = fc
-        return fc
 
     def current(self, batt=_UNSET):
         """Return (png bytes, fetch time) for the current slide.
 
-        Serves the cache while fresh; on fetch failure falls back to the last
-        good slide at any age. Raises only when there is nothing to serve.
-        The battery state reported by the Kindle and the events file
-        signature are part of the cache key, so either change triggers a
-        re-render even within the TTL — from the cached forecast, without
-        hitting the weather API again.
+        Renders on every call with the given battery state and the current
+        events; only the forecast is cached (see _forecast). On failure falls
+        back to the last good slide at any age. Raises only when there is
+        nothing to serve.
         """
         with self.lock:
             if batt is _UNSET:
                 batt = self.batt
-            events_sig = self.calendar.signature() if self.calendar else None
-            if (
-                self._fresh()
-                and self.batt == batt
-                and events_sig == self.events_sig
-            ):
-                return self.png, self.fetched_at
             try:
                 fc = self._forecast()
                 events = self.calendar.refresh() if self.calendar else None
-                self.events_sig = (
-                    self.calendar.signature() if self.calendar else None
-                )
                 img = render_forecast(fc, battery=batt, events=events)
                 buf = io.BytesIO()
                 img.save(buf, format="PNG", optimize=True)
-                data = buf.getvalue()
-                self.png = data
-                self.fetched_at = fc.fetched_at
-                self.rendered_at = time.time()
-                self.batt = batt
+                self.png, self.fetched_at, self.batt = (
+                    buf.getvalue(), fc.fetched_at, batt
+                )
                 self.last_error = None
                 return self.png, self.fetched_at
             except Exception as exc:  # noqa: BLE001 - keep serving the old slide
@@ -144,6 +109,17 @@ class WeatherSlide:
                 if self.png is not None:
                     return self.png, self.fetched_at
                 raise
+
+    def _forecast(self):
+        """Return the cached forecast, refetching once it is older than the TTL.
+
+        This is the only cache: the weather API is hit at most once per TTL.
+        """
+        fc = self.forecast
+        if fc is None or (time.time() - fc.fetched_at.timestamp()) >= self.ttl_s:
+            fc = Forecast.fetch(self.place, self.lat, self.lon)
+            self.forecast = fc
+        return fc
 
     def age_minutes(self):
         if self.fetched_at is None:

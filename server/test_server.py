@@ -3,7 +3,6 @@ import os
 import struct
 import sys
 import tempfile
-import time
 import unittest
 import zlib
 from datetime import date, datetime, timedelta, timezone
@@ -41,7 +40,7 @@ def png_is_grayscale(data):
     return data[25] == 0
 
 
-def synthetic_forecast():
+def synthetic_forecast(fetched_at=None):
     """Two days of hourly data so both the graph and day rows render."""
     start = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
     n = 48
@@ -55,7 +54,7 @@ def synthetic_forecast():
         "10v": [0.0] * n,
         "10fg": [8.0] * n,
     }
-    return Forecast("Test", start, timestamps, series)
+    return Forecast("Test", fetched_at or start, timestamps, series)
 
 
 def render_to_png_bytes(fc, battery=None, events=None):
@@ -301,18 +300,15 @@ class TestSlideCacheWithEvents(unittest.TestCase):
             cal = Calendar(path)
             slide = WeatherSlide("T", 48.0, 14.0, ttl_s=3600, calendar=cal)
             with mock.patch("server.Forecast") as fc:
-                fresh = synthetic_forecast()
-                fresh.fetched_at = datetime.now(UTC)
-                fc.fetch.return_value = fresh
+                fc.fetch.return_value = synthetic_forecast(datetime.now(UTC))
                 first, _ = slide.current()
                 slide.current()
                 self.assertEqual(fc.fetch.call_count, 1)  # cached
-                # editing the file bumps its mtime -> re-render from the
-                # cached forecast, no second API hit
+                # the edit is picked up from the cached forecast,
+                # no second API hit
                 tomorrow = (date.today() + timedelta(days=1)).isoformat()
                 with open(path, "a", encoding="utf-8") as fh:
                     fh.write(f"{tomorrow} Gartenmarkt\n")
-                os.utime(path, (time.time() + 5, time.time() + 5))
                 second, _ = slide.current()
                 self.assertEqual(fc.fetch.call_count, 1)
                 self.assertNotEqual(first, second)
@@ -320,13 +316,26 @@ class TestSlideCacheWithEvents(unittest.TestCase):
     def test_battery_change_rerenders_without_refetch(self):
         slide = WeatherSlide("T", 48.0, 14.0, ttl_s=3600)
         with mock.patch("server.Forecast") as fc:
-            fresh = synthetic_forecast()
-            fresh.fetched_at = datetime.now(UTC)
-            fc.fetch.return_value = fresh
+            fc.fetch.return_value = synthetic_forecast(datetime.now(UTC))
             first, _ = slide.current((80, False))
             second, _ = slide.current((40, False))
             self.assertEqual(fc.fetch.call_count, 1)
             self.assertNotEqual(first, second)
+
+    def test_forecast_refetched_after_ttl_despite_rerenders(self):
+        ttl, t0 = 3600, 1_800_000_000
+        slide = WeatherSlide("T", 48.0, 14.0, ttl_s=ttl)
+        with mock.patch("server.Forecast") as fc, \
+                mock.patch("server.time.time") as now:
+            fc.fetch.return_value = synthetic_forecast(
+                datetime.fromtimestamp(t0, UTC))
+            now.return_value = t0
+            slide.current((80, False))
+            now.return_value = t0 + 0.9 * ttl
+            slide.current((40, False))
+            now.return_value = t0 + 1.1 * ttl
+            slide.current((40, False))
+            self.assertEqual(fc.fetch.call_count, 2)
 
 
 if __name__ == "__main__":
