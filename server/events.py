@@ -15,11 +15,14 @@ today are ignored at render time.
 
 import os
 import re
+import threading
 from datetime import date, timedelta
 
 LINE_RE = re.compile(
     r"^\s*(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{1,2}):(\d{2}))?\s+(.+?)\s*$"
 )
+
+MAX_TEXT = 80  # characters kept from text added via the web form
 
 TEMPLATE = """\
 # kindle-dash events — one per line: JJJJ-MM-TT [HH:MM] text
@@ -139,6 +142,7 @@ class Calendar:
         self._stamp = None  # (mtime_ns, size) at the last load
         self.events = []
         self.warnings = []
+        self._write_lock = threading.Lock()
 
     def signature(self):
         """Cheap identity of the file contents, or None if unreachable."""
@@ -156,3 +160,34 @@ class Calendar:
         self.events, self.warnings = load_events(self.path)
         self._stamp = sig
         return self.events
+
+    def add(self, d, minute, text):
+        """Append one event line to the file and return the Event.
+
+        text is collapsed to a single line and capped at MAX_TEXT characters;
+        raises ValueError when nothing is left. The next refresh() picks the
+        new line up through the usual change detection.
+        """
+        text = " ".join(text.split())[:MAX_TEXT].strip()
+        if not text:
+            raise ValueError("text is empty")
+        ev = Event(d, minute, text)
+        line = format_line(ev)
+        parsed, err = parse_line(line)
+        if parsed is None:
+            raise ValueError(err)
+        with self._write_lock, open(self.path, "a+", encoding="utf-8") as fh:
+            fh.seek(0)
+            content = fh.read()
+            if content and not content.endswith("\n"):
+                fh.write("\n")
+            fh.write(line + "\n")
+        return parsed
+
+
+def format_line(ev):
+    """The events-file line for ev: 'JJJJ-MM-TT [HH:MM] text'."""
+    when = ev.date.isoformat()
+    if ev.minute is not None:
+        when += " " + ev.time_label()
+    return f"{when} {ev.text}"

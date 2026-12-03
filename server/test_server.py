@@ -1,11 +1,15 @@
+import http.client
 import os
 import struct
 import sys
 import tempfile
+import threading
 import unittest
 import zlib
 from datetime import date, datetime, timedelta, timezone
+from http.server import ThreadingHTTPServer
 from unittest import mock
+from urllib.parse import urlencode
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from forecast import Forecast, symbol_label  # noqa: E402
@@ -16,8 +20,15 @@ from slide import (  # noqa: E402
     render_calendar,
     render_png,
 )
-from events import Calendar, Event, bucket, load_events, parse_line  # noqa: E402
-from server import Dashboard, parse_battery  # noqa: E402
+from events import (  # noqa: E402
+    MAX_TEXT,
+    Calendar,
+    Event,
+    bucket,
+    load_events,
+    parse_line,
+)
+from server import DashHandler, Dashboard, parse_battery  # noqa: E402
 
 from PIL import Image, ImageDraw  # noqa: E402
 
@@ -205,6 +216,50 @@ class TestEventParsing(unittest.TestCase):
             self.assertTrue(warnings)
 
 
+class TestCalendarAdd(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "events.txt")
+        self.cal = Calendar(self.path)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def read(self):
+        with open(self.path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_appends_timed_and_all_day_lines(self):
+        self.cal.add(date(2026, 12, 5), 9 * 60 + 5, "Zahnarzt")
+        self.cal.add(date(2026, 12, 6), None, "Gartenmarkt")
+        self.assertEqual(self.read(),
+                         "2026-12-05 09:05 Zahnarzt\n2026-12-06 Gartenmarkt\n")
+        self.assertEqual([e.text for e in self.cal.refresh()],
+                         ["Zahnarzt", "Gartenmarkt"])
+
+    def test_keeps_existing_content_without_trailing_newline(self):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write("# header\n2026-12-01 Alt")
+        self.cal.add(date(2026, 12, 5), None, "Neu")
+        self.assertEqual(self.read(),
+                         "# header\n2026-12-01 Alt\n2026-12-05 Neu\n")
+
+    def test_text_is_collapsed_to_one_line(self):
+        ev = self.cal.add(date(2026, 12, 5), None, "  Zahn\r\narzt \t x ")
+        self.assertEqual(ev.text, "Zahn arzt x")
+        self.assertEqual(self.read(), "2026-12-05 Zahn arzt x\n")
+
+    def test_rejects_empty_text(self):
+        for text in ("", "  \n "):
+            with self.assertRaises(ValueError):
+                self.cal.add(date(2026, 12, 5), None, text)
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_caps_text_length(self):
+        ev = self.cal.add(date(2026, 12, 5), None, "x" * 500)
+        self.assertEqual(len(ev.text), MAX_TEXT)
+
+
 class TestBucketing(unittest.TestCase):
     def test_bucket_splits_relative_to_now(self):
         events = [
@@ -249,6 +304,23 @@ class TestCalendarRender(unittest.TestCase):
         self.assertEqual(img.getpixel((667, 344)), LIGHT_GREY)
         img2 = self.render([ev(2, 8), ev(2, 9), ev(2, 10), ev(3, 9), ev(4)])
         self.assertEqual(img2.getpixel((667, 344)), LIGHT_GREY)
+
+    def test_qr_code_fills_reserved_corner(self):
+        img = Image.new("L", (800, 600), 255)
+        render_calendar(ImageDraw.Draw(img), self.BOX, [], NOW,
+                        qr_url="http://192.168.0.13:8000/events")
+        corner = img.crop((666, 296, 762, 392))  # the CAL_QR square
+        self.assertEqual(set(corner.getdata()), {0, 255})  # pure modules
+        self.assertGreater(list(corner.getdata()).count(0), 1000)
+        # quiet zone: the square's border stays white
+        self.assertEqual(img.getpixel((667, 344)), 255)
+
+    def test_qr_code_falls_back_to_placeholder_without_library(self):
+        img = Image.new("L", (800, 600), 255)
+        with mock.patch("slide.qrcode", None):
+            render_calendar(ImageDraw.Draw(img), self.BOX, [], NOW,
+                            qr_url="http://x/events")
+        self.assertEqual(img.getpixel((667, 344)), LIGHT_GREY)
 
     def test_overflow_is_summarised(self):
         many = [ev(2, h) for h in range(8, 20)]
@@ -317,6 +389,88 @@ class TestSlideCacheWithEvents(unittest.TestCase):
             now.return_value = t0 + 1.1 * ttl
             slide.current((40, False))
             self.assertEqual(fc.fetch.call_count, 2)
+
+
+class TestEventPage(unittest.TestCase):
+    """The add-event page, against a real server on an ephemeral port."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "events.txt")
+        self.dash = Dashboard("T", 48.0, 14.0, calendar=Calendar(self.path))
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), DashHandler)
+        self.httpd.dashboard = self.dash
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.tmp.cleanup()
+
+    def request(self, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection(*self.httpd.server_address)
+        conn.request(method, path, body=body, headers=headers or {})
+        resp = conn.getresponse()
+        data = resp.read().decode("utf-8")
+        conn.close()
+        return resp, data
+
+    def post(self, form):
+        return self.request(
+            "POST", "/events", body=urlencode(form),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+
+    def file_text(self):
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return ""
+
+    def test_form_is_mobile_friendly(self):
+        resp, body = self.request("GET", "/events")
+        self.assertEqual(resp.status, 200)
+        self.assertIn("text/html", resp.getheader("Content-Type"))
+        self.assertIn('name="viewport"', body)
+        self.assertIn('method="post"', body)
+        for field in ('type="date"', 'type="time"', 'name="text"'):
+            self.assertIn(field, body)
+        self.assertIn(date.today().isoformat(), body)  # date defaults to today
+
+    def test_post_appends_event_and_redirects(self):
+        resp, _ = self.post({"date": "2026-12-24", "time": "18:00",
+                             "text": "Bescherung"})
+        self.assertEqual(resp.status, 303)
+        self.assertEqual(resp.getheader("Location"), "/events?ok=1")
+        self.assertEqual(self.file_text(), "2026-12-24 18:00 Bescherung\n")
+        self.post({"date": "2026-12-25", "time": "", "text": "Feiertag"})
+        self.assertIn("2026-12-25 Feiertag\n", self.file_text())
+
+    def test_confirmation_and_upcoming_events_are_shown(self):
+        tomorrow = date.today() + timedelta(days=1)
+        self.post({"date": tomorrow.isoformat(), "text": "Kino <3"})
+        _, body = self.request("GET", "/events?ok=1")
+        self.assertIn("gespeichert", body)
+        self.assertIn("Kino &lt;3", body)
+
+    def test_invalid_input_is_rejected(self):
+        for form in ({"date": "2026-12-24", "text": " "},
+                     {"date": "24.12.2026", "text": "x"},
+                     {"date": "2026-12-24", "time": "25:00", "text": "x"},
+                     {"text": "x"}):
+            resp, body = self.post(form)
+            self.assertEqual(resp.status, 400, form)
+            self.assertIn('name="viewport"', body)
+        self.assertNotIn("2026", self.file_text())
+
+    def test_dashboard_qr_points_to_event_page_via_host(self):
+        self.dash.current = mock.Mock(return_value=b"png")
+        self.dash.forecast = synthetic_forecast()  # read by the log line
+        self.request("GET", "/dashboard.png?batt=50",
+                     headers={"Host": "192.168.0.13:8000"})
+        self.dash.current.assert_called_once_with(
+            (50, None), "http://192.168.0.13:8000/events")
 
 
 if __name__ == "__main__":

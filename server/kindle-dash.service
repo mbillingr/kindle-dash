@@ -8,5 +8,6 @@ ExecStart=/usr/bin/python3 /opt/kindle-dash/server/server.py --place "Linz Hbf" 
 Restart=on-failure
 User=nobody
 # nobody may not read a root-only dir; keep /var/lib/kindle-dash world-readable
+# and events.txt writable by nobody (the /events page appends to it)
 [Install]
 WantedBy=multi-user.target

@@ -12,11 +12,18 @@ Endpoints:
                          Responses are cached for --cache-ttl seconds (per
                          battery state) so the hourly polls do not hammer
                          the API; editing the events file triggers a
-                         re-render immediately.
+                         re-render immediately. The calendar corner shows
+                         a QR code linking to /events on the host the Kindle
+                         used (its Host header), i.e. the Pi's LAN address.
+  GET /events         -> mobile-friendly form to add a calendar event, plus
+                         the upcoming events.
+  POST /events        -> append the submitted event to the events file and
+                         redirect back to the form.
   GET /healthz        -> "ok" if a slide is available.
   GET /               -> simple status page.
 
-Requires Pillow (pip install pillow) so it can render the forecast; runs on a
+Requires Pillow (pip install pillow) so it can render the forecast, and qrcode
+(apt install python3-qrcode) for the add-event QR code; runs on a
 Raspberry Pi. Keep the output grayscale: that is what eips expects.
 """
 
@@ -27,11 +34,11 @@ import os
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
-from events import Calendar
+from events import Calendar, format_line
 from forecast import Forecast
 from slide import render_png
 
@@ -66,10 +73,18 @@ class DashHandler(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path == "/dashboard.png":
             self.send_dashboard(query)
+        elif path == "/events":
+            self.send_event_form(ok="ok=1" in query.split("&"))
         elif path == "/healthz":
             self.send_health()
         elif path == "/":
             self.send_status()
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        if self.path.partition("?")[0] == "/events":
+            self.add_event()
         else:
             self.send_error(404)
 
@@ -79,8 +94,10 @@ class DashHandler(BaseHTTPRequestHandler):
 
     def send_dashboard(self, query=""):
         batt = parse_battery(query)
+        host = self.headers.get("Host")
+        qr_url = f"http://{host}/events" if host else None
         try:
-            data = self.dashboard.current(batt)
+            data = self.dashboard.current(batt, qr_url)
         except Exception as exc:  # noqa: BLE001 - nothing to serve
             self.send_error(
                 503,
@@ -100,7 +117,7 @@ class DashHandler(BaseHTTPRequestHandler):
 
     def send_health(self):
         try:
-            self.dashboard.current(self.dashboard.batt)
+            self.dashboard.current(self.dashboard.batt, self.dashboard.qr_url)
             self._send(200, "text/plain", b"ok")
         except Exception:  # noqa: BLE001
             self._send(503, "text/plain", b"weather unavailable")
@@ -125,11 +142,37 @@ class DashHandler(BaseHTTPRequestHandler):
 <p>Last successful fetch: {age_s}. Last error: {err}</p>
 <p>Kindle battery: {batt_s}</p>
 <p>{self._events_line()}</p>
+<p><a href="/events">Termin eintragen</a></p>
 <p>Slide endpoint: <a href="/dashboard.png">/dashboard.png</a>
 (cache TTL {dash.ttl_s}s).</p>
 <p>Server time: {email.utils.formatdate(time.time(), usegmt=True)}</p>
 </body></html>"""
         self._send(200, "text/html; charset=utf-8", page.encode("utf-8"))
+
+    def add_event(self):
+        """Handle the form POST: append the event, or re-show the form."""
+        length = int(self.headers.get("Content-Length") or 0)
+        form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
+        values = {k: form.get(k, [""])[-1].strip()
+                  for k in ("date", "time", "text")}
+        cal = self.dashboard.calendar
+        try:
+            if cal is None:
+                raise ValueError("kein Kalender konfiguriert")
+            d, minute = parse_form_when(values["date"], values["time"])
+            cal.add(d, minute, values["text"])
+        except ValueError as exc:
+            self.send_event_form(error=str(exc), values=values, code=400)
+            return
+        self.send_response(303)
+        self.send_header("Location", "/events?ok=1")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def send_event_form(self, ok=False, error=None, values=None, code=200):
+        page = event_page(self.dashboard.calendar, ok, error, values or {})
+        self._send(code, "text/html; charset=utf-8", page.encode("utf-8"),
+                   no_store=True)
 
     def _events_line(self):
         cal = self.dashboard.calendar
@@ -154,6 +197,82 @@ class DashHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         # quiet by default; /dashboard.png hits every few minutes
         pass
+
+
+def parse_form_when(date_s, time_s):
+    """Parse the form's date ('JJJJ-MM-TT') and optional time ('HH:MM').
+
+    Returns (date, minute-of-day or None); raises ValueError (message shown
+    on the form) for anything else.
+    """
+    try:
+        d = date.fromisoformat(date_s)
+    except ValueError:
+        raise ValueError("ungültiges Datum") from None
+    if not time_s:
+        return d, None
+    try:
+        t = datetime.strptime(time_s, "%H:%M")
+    except ValueError:
+        raise ValueError("ungültige Uhrzeit") from None
+    return d, t.hour * 60 + t.minute
+
+
+EVENT_PAGE_CSS = """
+body { font: 18px/1.4 system-ui, sans-serif; margin: 0 auto; padding: 16px;
+       max-width: 480px; color: #111; }
+h1 { font-size: 24px; margin: 0 0 16px; }
+label { display: block; margin: 12px 0 4px; font-weight: 600; }
+input { box-sizing: border-box; width: 100%; font-size: 18px; padding: 10px;
+        border: 1px solid #888; border-radius: 8px; background: #fff; }
+button { width: 100%; margin-top: 20px; padding: 14px; font-size: 20px;
+         border: 0; border-radius: 8px; background: #111; color: #fff; }
+.msg { padding: 10px; border-radius: 8px; }
+.ok { background: #e3f4e3; } .err { background: #fbe3e3; }
+ul { list-style: none; padding: 0; } li { padding: 6px 0;
+     border-bottom: 1px solid #ddd; } .when { color: #555; }
+"""
+
+
+def event_page(calendar, ok=False, error=None, values=None):
+    """The add-event form (German, no JS) followed by upcoming events."""
+    values = values or {}
+    esc = html.escape
+    msg = ""
+    if error:
+        msg = f'<p class="msg err">Fehler: {esc(error)}</p>'
+    elif ok:
+        msg = '<p class="msg ok">Termin gespeichert.</p>'
+    date_v = values.get("date") or date.today().isoformat()
+    upcoming = ""
+    if calendar is not None:
+        today = date.today()
+        items = [e for e in calendar.refresh() if e.date >= today][:20]
+        rows = "".join(
+            f'<li><span class="when">{esc(format_line(e)[:-len(e.text)])}'
+            f"</span>{esc(e.text)}</li>"
+            for e in items
+        )
+        upcoming = f"<h1>Kommende Termine</h1><ul>{rows or '<li>keine</li>'}</ul>"
+    return f"""<!doctype html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Termin eintragen</title><style>{EVENT_PAGE_CSS}</style></head>
+<body>
+<h1>Termin eintragen</h1>
+{msg}
+<form method="post" action="/events">
+<label for="date">Datum</label>
+<input id="date" name="date" type="date" required value="{esc(date_v)}">
+<label for="time">Uhrzeit (leer = ganztägig)</label>
+<input id="time" name="time" type="time" value="{esc(values.get("time", ""))}">
+<label for="text">Was</label>
+<input id="text" name="text" type="text" required maxlength="80"
+       autocomplete="off" value="{esc(values.get("text", ""))}">
+<button type="submit">Speichern</button>
+</form>
+{upcoming}
+</body></html>"""
 
 
 def parse_battery(query):
@@ -187,13 +306,14 @@ class Dashboard:
         self.forecast = None  # last fetched Forecast, reused until the TTL
         self.png = None  # last successfully rendered bytes
         self.batt = None  # (level, charging) the last slide was rendered with
+        self.qr_url = None  # add-event link the last slide was rendered with
         self.last_error = None
 
-    def current(self, batt):
+    def current(self, batt, qr_url=None):
         """Return the current slide as PNG bytes.
 
-        Renders on every call with the given battery state and the current
-        events; only the forecast is cached (see _forecast). On failure falls
+        Renders on every call with the given battery state, QR link and the
+        current events; only the forecast is cached (see _forecast). On failure falls
         back to the last good slide at any age. Raises only when there is
         nothing to serve.
         """
@@ -201,8 +321,10 @@ class Dashboard:
             try:
                 fc = self._forecast()
                 events = self.calendar.refresh() if self.calendar else None
-                self.png = render_png(fc, battery=batt, events=events)
+                self.png = render_png(fc, battery=batt, events=events,
+                                      qr_url=qr_url)
                 self.batt = batt
+                self.qr_url = qr_url
                 self.last_error = None
             except Exception as exc:  # noqa: BLE001 - keep serving the old slide
                 self.last_error = f"{type(exc).__name__}: {exc}"

@@ -16,6 +16,11 @@ from events import bucket
 from forecast import LOCAL_TZ, symbol_label
 from PIL import Image, ImageDraw, ImageFont
 
+try:
+    import qrcode
+except ImportError:  # optional: without it the QR corner stays a placeholder
+    qrcode = None
+
 # Landscape design canvas, rotated 90 degrees CW into the 600x800 file.
 WIDTH, HEIGHT = 800, 600
 MARGIN = 30
@@ -30,12 +35,14 @@ CALENDAR_W = 500
 CALENDAR_H = 400
 
 
-def render_png(fc, battery=None, events=None):
+def render_png(fc, battery=None, events=None, qr_url=None):
     """Render the dashboard slide as 600x800 grayscale PNG bytes.
 
     fc: forecast.Forecast. battery: (level, charging) as reported by the
     Kindle, or None to omit the indicator. events: list of events.Event for
     the calendar box (empty/None draws the empty-state placeholder).
+    qr_url: link encoded as the QR code in the calendar corner (the add-event
+    page), or None for the placeholder.
     """
     img = Image.new("L", (WIDTH, HEIGHT), BG)
     draw = ImageDraw.Draw(img)
@@ -48,14 +55,14 @@ def render_png(fc, battery=None, events=None):
     if hours:
         _draw_hourly_graph(img, draw, hours)
 
-    # calendar square (top right), with a corner reserved for the future
-    # add-event QR code
+    # calendar square (top right), with the add-event QR code in its corner
     draw.line([(calendar_left, 0), (calendar_left, CALENDAR_H)],
               fill=LINE, width=3)
     draw.line([(calendar_left, CALENDAR_H), (right, CALENDAR_H)],
               fill=LINE, width=3)
     render_calendar(
         draw, (calendar_left, 0, right, CALENDAR_H), events or [], now_local,
+        qr_url=qr_url,
     )
 
     # battery indicator: top-right corner, above the calendar's first row
@@ -200,7 +207,7 @@ def _draw_smooth_line(img, pts, band=8, ss=4):
 
 # ----------------------------------------------------------------- calendar
 
-CAL_QR = 96  # side of the corner square reserved for the add-event QR code
+CAL_QR = 96  # side of the corner square holding the add-event QR code
 CAL_PAD = 14
 CAL_TIME_COL = 96  # width of the time column inside an event card
 HEADER_H, CARD_H, CARD_GAP, LATER_H = 44, 56, 8, 34
@@ -208,14 +215,14 @@ HEADER_H, CARD_H, CARD_GAP, LATER_H = 44, 56, 8, 34
 _WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
 
-def render_calendar(draw, box, events, now):
+def render_calendar(draw, box, events, now, qr_url=None):
     """Render events into the reserved top-right box of the slide.
 
     box is (left, top, right, bottom). Today's events come first as small
     cards (time + text; past ones greyed out), then tomorrow's if space
-    remains, then future events as date + text rows. A corner square stays
-    reserved for the future add-event QR code. Rows that no longer fit are
-    summarised as '+N weitere'.
+    remains, then future events as date + text rows. A corner square holds
+    the QR code for qr_url (a placeholder when None). Rows that no longer fit
+    are summarised as '+N weitere'.
     """
     left, top, right, bottom = box
     if events:
@@ -225,8 +232,9 @@ def render_calendar(draw, box, events, now):
             draw, ((left + right) / 2, (top + bottom) / 2), "Keine Termine",
             _font(30), anchor="mm", fill=LIGHT_GREY,
         )
-    _draw_qr_placeholder(
+    _draw_qr_corner(
         draw, right - 8 - CAL_QR, bottom - 8 - CAL_QR, right - 8, bottom - 8,
+        qr_url,
     )
 
 
@@ -267,8 +275,42 @@ def _draw_event_rows(draw, box, events, now):
         y += h
 
 
+def _draw_qr_corner(draw, x0, y0, x1, y1, url):
+    """The QR code for url in the corner square, or the placeholder."""
+    if url and qrcode is not None:
+        _draw_qr(draw, x0, y0, x1, y1, url)
+    else:
+        _draw_qr_placeholder(draw, x0, y0, x1, y1)
+
+
+def _draw_qr(draw, x0, y0, x1, y1, url):
+    """Black QR modules, whole pixels each, centred in the square.
+
+    The leftover margin around the modules plus the white calendar box form
+    the quiet zone.
+    """
+    qr = qrcode.QRCode(
+        border=0, error_correction=qrcode.constants.ERROR_CORRECT_M,
+    )
+    qr.add_data(url)
+    qr.make(fit=True)
+    matrix = qr.get_matrix()
+    n = len(matrix)
+    px = max(1, (x1 - x0 - 6) // n)  # keep >= 3 px of quiet zone per side
+    ox = x0 + (x1 - x0 - n * px) // 2
+    oy = y0 + (y1 - y0 - n * px) // 2
+    for r, row in enumerate(matrix):
+        for c, dark in enumerate(row):
+            if dark:
+                draw.rectangle(
+                    [ox + c * px, oy + r * px,
+                     ox + (c + 1) * px - 1, oy + (r + 1) * px - 1],
+                    fill=0,
+                )
+
+
 def _draw_qr_placeholder(draw, x0, y0, x1, y1):
-    """Empty corner square kept free for the future add-event QR code."""
+    """Empty corner square shown when there is no QR code to draw."""
     draw.rectangle([x0, y0, x1, y1], outline=LIGHT_GREY, width=2)
     _text(
         draw, ((x0 + x1) / 2, (y0 + y1) / 2), "QR",

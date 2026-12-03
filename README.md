@@ -22,9 +22,8 @@ Repurposing my old Kindle Touch as an e-ink dashboard.
 1. Basic infrastructure — server + display loop (done)
 2. Weather forecast slide (current/min/max, rain, wind, cloud cover, multi-day graph) — done
 3. Calendar slide — events display done (today/tomorrow/future from
-   `events.txt`, rendered in the top-right box with a reserved corner for the
-   QR code); QR-code add-event flow still open
-4. QR code → add-event page
+   `events.txt`, rendered in the top-right box) — done
+4. QR code → add-event page — done
 
 ## Calendar events
 
@@ -39,8 +38,13 @@ Events live in a plain text file, one per line, easy to edit with any editor:
 - `#` comments and blank lines are ignored; events before today are not shown.
 - The box shows today's events as small cards (time + text; past ones greyed
   out), then tomorrow's if space remains, then future events as date + text
-  rows. Overflow is summarised as `+N weitere`. The bottom-right corner square
-  is reserved for a future add-event QR code.
+  rows. Overflow is summarised as `+N weitere`. The bottom-right corner shows
+  a QR code that opens the add-event page (below) on a phone.
+- Add events from a phone: scan the QR code, or open `http://<pi>:8000/events`
+  — a small form (date, optional time, text) that appends a line to the file
+  and lists upcoming events. The QR link uses the address the Kindle fetches
+  the slide from (its `Host` header), so it always points at the Pi on the
+  local network. No authentication: LAN use only.
 - Location: `--events-file` / `$DASH_EVENTS_FILE` (default `events.txt` in the
   server's working directory; the systemd unit uses
   `/var/lib/kindle-dash/events.txt`). The file is re-read whenever it changes
@@ -54,7 +58,7 @@ Events live in a plain text file, one per line, easy to edit with any editor:
 
 ```sh
 # on the Pi
-sudo apt install python3-pil        # Pillow; fonts-dejavu-core for the labels
+sudo apt install python3-pil python3-qrcode  # Pillow, QR code; fonts-dejavu-core for the labels
 python3 server/server.py
 ```
 
@@ -68,6 +72,7 @@ python3 server/server.py
   request (`?batt=NN&charging=0|1`, see `kindle/refresh.sh`); the server
   renders a battery indicator on the slide and lists the last reading on the
   status page.
+- `GET /events`, `POST /events` — mobile add-event form (see Calendar events).
 - `GET /healthz` — "ok" when a slide is available.
 - `GET /` — status page: last fetch time, last error, cache TTL, calendar
   events (count, file location, parse warnings).
@@ -79,9 +84,13 @@ at most twice an hour regardless of poll rate),
 `DASH_EVENTS_FILE`/`--events-file` (default: `events.txt`, see above). On
 fetch failure the server keeps serving the last good slide.
 
-Install as a service:
+Install as a service (the service runs as `nobody`, which must be able to
+write the events file for the add-event page):
 
 ```sh
+sudo install -d /var/lib/kindle-dash
+sudo touch /var/lib/kindle-dash/events.txt
+sudo chown nobody /var/lib/kindle-dash/events.txt
 sudo cp server/kindle-dash.service /etc/systemd/system/
 sudo systemctl enable --now kindle-dash
 ```
