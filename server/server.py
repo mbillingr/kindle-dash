@@ -32,6 +32,7 @@ Raspberry Pi. Keep the output grayscale: that is what eips expects.
 import argparse
 import email.utils
 import html
+import logging
 import os
 import sys
 import threading
@@ -44,6 +45,8 @@ from events import Calendar, battery_events, format_line
 from forecast import Forecast
 from slide import render_png
 
+log = logging.getLogger(__name__)
+
 DEFAULT_PLACE = "Linz Hbf"
 DEFAULT_LAT = 48.2903  # Linz Hauptbahnhof
 DEFAULT_LON = 14.2919
@@ -54,11 +57,10 @@ def serve(dashboard, host, port):
     httpd = ThreadingHTTPServer((host, port), DashHandler)
     httpd.dashboard = dashboard
     cal = f", events from {dashboard.calendar.path}" if dashboard.calendar else ""
-    print(
-        f"kindle-dash serving weather for {dashboard.place} "
-        f"({dashboard.lat:.4f},{dashboard.lon:.4f}){cal} "
-        f"on http://{host}:{port}/dashboard.png",
-        flush=True,
+    log.info(
+        "kindle-dash serving weather for %s (%.4f,%.4f)%s "
+        "on http://%s:%s/dashboard.png",
+        dashboard.place, dashboard.lat, dashboard.lon, cal, host, port,
     )
     try:
         httpd.serve_forever()
@@ -114,11 +116,9 @@ class DashHandler(BaseHTTPRequestHandler):
             return
         batt_s = "unreported" if batt is None else f"{batt[0]}%"
         fetched_at = self.dashboard.forecast.fetched_at
-        print(
-            f"serving weather slide (fetched "
-            f"{email.utils.format_datetime(fetched_at, usegmt=True)}, "
-            f"battery {batt_s})",
-            flush=True,
+        log.info(
+            "serving weather slide (fetched %s, battery %s)",
+            email.utils.format_datetime(fetched_at, usegmt=True), batt_s,
         )
         self._send(200, "image/png", data, no_store=True)
 
@@ -380,15 +380,17 @@ class Dashboard:
                 events = self.calendar.refresh() if self.calendar else []
                 events = sorted(events + battery_events(batt, date.today()),
                                 key=lambda e: e.sort_key)
+                start = time.monotonic()
                 self.png = render_png(fc, battery=batt, events=events,
                                       qr_url=qr_url)
+                log.info("rendered dashboard in %.2f s",
+                         time.monotonic() - start)
                 self.batt = batt
                 self.qr_url = qr_url
                 self.last_error = None
             except Exception as exc:  # noqa: BLE001 - keep serving the old slide
                 self.last_error = f"{type(exc).__name__}: {exc}"
-                print(f"weather fetch/render failed: {self.last_error}",
-                      file=sys.stderr, flush=True)
+                log.warning("weather fetch/render failed: %s", self.last_error)
                 if self.png is None:
                     raise
             return self.png
@@ -452,11 +454,24 @@ def main(argv=None):
         help="port (default: 8000 or $DASH_PORT)",
     )
     args = parser.parse_args(argv)
+    setup_logging()
     calendar = Calendar(args.events_file)
     dashboard = Dashboard(
         args.place, args.lat, args.lon, args.cache_ttl, calendar=calendar,
     )
     serve(dashboard, args.host, args.port)
+
+
+def setup_logging(stream=None):
+    """Log INFO and up to stream (default stderr), each line prefixed with
+    the local date and time."""
+    logging.basicConfig(
+        stream=stream or sys.stderr,
+        level=logging.INFO,
+        format="%(asctime)s %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        force=True,
+    )
 
 
 if __name__ == "__main__":

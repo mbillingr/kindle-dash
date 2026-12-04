@@ -9,7 +9,9 @@ Weather symbol codes: https://github.com/Geosphere-Austria/dataset-api-docs/issu
 """
 
 import json
+import logging
 import math
+import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -20,6 +22,8 @@ API_URL = (
 )
 USER_AGENT = "kindle-dash/0.2 (private e-ink dashboard)"
 TIMEOUT_S = 30
+
+log = logging.getLogger(__name__)
 
 try:
     from zoneinfo import ZoneInfo
@@ -86,8 +90,12 @@ def fetch_forecast(lat, lon):
         lon_hi=lon + 0.005,
     )
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
-        doc = json.load(resp)
+    start = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
+            doc = json.load(resp)
+    finally:
+        log.info("GET %s took %.2f s", url, time.monotonic() - start)
 
     timestamps = [datetime.fromisoformat(stamp) for stamp in doc["timestamps"]]
     params = doc["features"][0]["properties"]["parameters"]

@@ -1,6 +1,8 @@
 import http.client
 import io
+import logging
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -13,7 +15,7 @@ from unittest import mock
 from urllib.parse import urlencode
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from forecast import Forecast, symbol_label  # noqa: E402
+from forecast import Forecast, fetch_forecast, symbol_label  # noqa: E402
 from slide import (  # noqa: E402
     LIGHT_GREY,
     LINE,
@@ -35,7 +37,7 @@ from events import (  # noqa: E402
     load_events,
     parse_line,
 )
-from server import DashHandler, Dashboard, parse_battery  # noqa: E402
+from server import DashHandler, Dashboard, parse_battery, setup_logging  # noqa: E402
 
 from PIL import Image, ImageChops, ImageDraw  # noqa: E402
 
@@ -89,6 +91,49 @@ class TestForecastAggregation(unittest.TestCase):
         hour = fc.hours[0]
         self.assertAlmostEqual(hour["wind"], 7.2, places=1)  # 2 m/s -> 7.2 km/h
         self.assertAlmostEqual(hour["gust"], 28.8, places=1)
+
+
+class TestLogging(unittest.TestCase):
+    def test_weather_request_is_logged(self):
+        doc = b'{"timestamps": [], "features": [{"properties": {"parameters": {}}}]}'
+        with mock.patch("forecast.urllib.request.urlopen",
+                        return_value=io.BytesIO(doc)), \
+                self.assertLogs("forecast", "INFO") as logs:
+            fetch_forecast(48.0, 14.0)
+        self.assertEqual(len(logs.records), 1)
+        self.assertRegex(
+            logs.output[0],
+            r"GET https://dataset\.api\.hub\.geosphere\.at/\S+ "
+            r"took \d+\.\d\d s$")
+
+    def test_failed_weather_request_is_logged_with_duration(self):
+        with mock.patch("forecast.urllib.request.urlopen",
+                        side_effect=OSError("down")), \
+                self.assertLogs("forecast", "INFO") as logs, \
+                self.assertRaises(OSError):
+            fetch_forecast(48.0, 14.0)
+        self.assertRegex(logs.output[0], r"GET https://\S+ took \d+\.\d\d s$")
+
+    def test_rendering_is_logged_with_duration(self):
+        slide = Dashboard("T", 48.0, 14.0)
+        with mock.patch("server.Forecast") as fc, \
+                self.assertLogs("server", "INFO") as logs:
+            fc.fetch.return_value = synthetic_forecast(datetime.now(UTC))
+            slide.current((80, False))
+        self.assertTrue(
+            any(re.search(r"rendered dashboard in \d+\.\d\d s$", line)
+                for line in logs.output), logs.output)
+
+    def test_log_lines_start_with_datetime(self):
+        root = logging.getLogger()
+        saved = root.handlers[:], root.level
+        self.addCleanup(lambda: (setattr(root, "handlers", saved[0]),
+                                 root.setLevel(saved[1])))
+        stream = io.StringIO()
+        setup_logging(stream)
+        logging.getLogger("x").info("hi")
+        self.assertRegex(stream.getvalue(),
+                         r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} hi\n$")
 
 
 class TestRender(unittest.TestCase):
