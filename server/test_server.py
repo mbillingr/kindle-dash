@@ -20,6 +20,7 @@ from slide import (  # noqa: E402
     _date_label,
     _draw_battery_indicator,
     _draw_status,
+    _graph_scale,
     render_calendar,
     render_png,
 )
@@ -98,6 +99,13 @@ class TestRender(unittest.TestCase):
         fc.hours = []  # degenerate: nothing fetched
         data = render_png(fc)
         self.assertEqual(png_size(data), (600, 800))
+
+    def test_graph_axis_is_an_integer_degree_line(self):
+        """0 mm/h sits on the x-axis, so the axis must be a grid line."""
+        hours = [{"temp": t, "tp": tp}
+                 for t, tp in [(2.0, 0.0), (5.7, 0.3), (4.1, 0.05)]]
+        lo, hi, k, spacing, mm_step = _graph_scale(hours)
+        self.assertEqual(lo, int(lo))
 
 
 class TestBattery(unittest.TestCase):

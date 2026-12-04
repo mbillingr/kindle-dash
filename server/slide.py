@@ -158,26 +158,13 @@ def _draw_hourly_graph(img, draw, hours):
     def tx(i):
         return GRAPH_L + i * slot_w + slot_w / 2
 
-    temps = [h["temp"] for h in hours if h["temp"] is not None]
-    if temps:
-        tmin, tmax = min(temps), max(temps)
-        span = max(tmax - tmin, 4.0)
-        pad = (span - (tmax - tmin)) / 2 + 2
-        lo, hi = tmin - pad, tmax + pad
-        px_per_deg = graph_h / (hi - lo)
-        # integer-°C lines every k degrees, at least one label height apart
-        k = max(1, math.ceil(26 / px_per_deg))
-        spacing = k * px_per_deg
+    scale = _graph_scale(hours)
+    if scale:
+        lo, hi, k, spacing, mm_step = scale
 
         def ty(t):
             return GRAPH_BOTTOM - (t - lo) / (hi - lo) * graph_h
 
-        max_tp = max(0.2, max(h["tp"] for h in hours))
-        mm_step = next(
-            (s for s in (0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0)
-             if max_tp <= graph_h / spacing * s),
-            10.0,
-        )
         for i, h in enumerate(hours):
             x0 = GRAPH_L + i * slot_w
             bar_h = min(graph_h, h["tp"] / mm_step * spacing)
@@ -189,8 +176,8 @@ def _draw_hourly_graph(img, draw, hours):
                 )
         for v in range(math.ceil(lo), math.floor(hi) + 1, k):
             y = ty(v)
-            if y > GRAPH_BOTTOM - 16:
-                continue  # too close to the axis to read as a grid line
+            if v == lo:
+                continue  # the x-axis (0 mm/h): its labels would hit the hours
             draw.line([(GRAPH_L, y), (GRAPH_R, y)], fill=LIGHT_GREY, width=1)
             _text(draw, (GRAPH_L - 6, y), f"{v}°", f_tick, anchor="rm")
             if y >= GRAPH_TOP + 28:  # keep clear of the mm/h tag
@@ -213,6 +200,35 @@ def _draw_hourly_graph(img, draw, hours):
     for i in (0, len(hours) // 2, len(hours) - 1):
         _text(draw, (tx(i), GRAPH_BOTTOM + 4), hours[i]["time"].strftime("%H"),
               _font(28), anchor="ma")
+
+
+def _graph_scale(hours):
+    """Axis scales for the hourly graph, or None without temperatures.
+
+    Returns (lo, hi, k, spacing, mm_step): the °C range from GRAPH_BOTTOM to
+    GRAPH_TOP, the grid step k in °C, its height in px, and the mm/h per grid
+    step. lo is a whole degree, so the x-axis is a grid line and 0 mm/h.
+    """
+    temps = [h["temp"] for h in hours if h["temp"] is not None]
+    if not temps:
+        return None
+    graph_h = GRAPH_BOTTOM - GRAPH_TOP
+    tmin, tmax = min(temps), max(temps)
+    span = max(tmax - tmin, 4.0)
+    pad = (span - (tmax - tmin)) / 2 + 2
+    lo, hi = math.floor(tmin - pad), tmax + pad
+    px_per_deg = graph_h / (hi - lo)
+    # integer-°C lines every k degrees, at least one label height apart
+    k = max(1, math.ceil(26 / px_per_deg))
+    spacing = k * px_per_deg
+
+    max_tp = max(0.2, max(h["tp"] for h in hours))
+    mm_step = next(
+        (s for s in (0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0)
+         if max_tp <= graph_h / spacing * s),
+        10.0,
+    )
+    return lo, hi, k, spacing, mm_step
 
 
 def _draw_smooth_line(img, pts, band=8, ss=4):
