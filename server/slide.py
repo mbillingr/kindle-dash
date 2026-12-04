@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Dashboard slide rendering for kindle-dash.
 
-Draws the forecast (forecast.py), the calendar box (events.py) and the
-battery indicator onto an 800x600 landscape slide, then rotates it 90 degrees
+Draws a header (German date, render time, battery), the forecast
+(forecast.py) in the left column and the calendar (events.py) in the right
+column onto an 800x600 landscape slide, then rotates it 90 degrees
 clockwise into a 600x800 grayscale PNG: the Kindle Touch's native eips
 format, readable when the Kindle is held landscape.
 """
@@ -29,10 +30,12 @@ GREY = 80
 LIGHT_GREY = 150
 LINE = 180
 
-# Top-right rectangle used by the calendar; weather content stays left of /
-# below it.
+# Header strip across the top: date, update time and battery.
+HEADER_H = 64
+# Right column used by the calendar, from the header to the bottom edge; the
+# weather column (current conditions over the hourly graph) sits left of it.
 CALENDAR_W = 500
-CALENDAR_H = 400
+COLUMN_R = WIDTH - CALENDAR_W - 15  # right edge of the weather column
 
 
 def render_png(fc, battery=None, events=None, qr_url=None):
@@ -50,81 +53,107 @@ def render_png(fc, battery=None, events=None, qr_url=None):
     calendar_left = WIDTH - CALENDAR_W
     now_local = datetime.now(LOCAL_TZ)
 
-    _draw_current(draw, now_local, fc.current(), calendar_left - MARGIN - 10)
+    _draw_header(draw, now_local, battery)
+    _draw_current(draw, fc.current(), COLUMN_R - MARGIN)
     hours = fc.hourly_window(24)
     if hours:
         _draw_hourly_graph(img, draw, hours)
 
-    # calendar square (top right), with the add-event QR code in its corner
-    draw.line([(calendar_left, 0), (calendar_left, CALENDAR_H)],
-              fill=LINE, width=3)
-    draw.line([(calendar_left, CALENDAR_H), (right, CALENDAR_H)],
+    # calendar column (right), with the add-event QR code in its corner
+    draw.line([(calendar_left, HEADER_H), (calendar_left, HEIGHT)],
               fill=LINE, width=3)
     render_calendar(
-        draw, (calendar_left, 0, right, CALENDAR_H), events or [], now_local,
-        qr_url=qr_url,
+        draw, (calendar_left, HEADER_H, right, HEIGHT), events or [],
+        now_local, qr_url=qr_url,
     )
-
-    # battery indicator: top-right corner, above the calendar's first row
-    if battery is not None:
-        _draw_battery_indicator(draw, right - 5, 22, *battery)
 
     buf = io.BytesIO()
     img.transpose(Image.Transpose.ROTATE_270).save(buf, format="PNG", optimize=True)
     return buf.getvalue()
 
 
+# ------------------------------------------------------------------- header
+
+_WEEKDAYS_LONG = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag",
+                  "Samstag", "Sonntag"]
+
+
+def _draw_header(draw, now, battery):
+    """Large date on the left; render time and battery small on the right."""
+    y = HEADER_H / 2
+    date_s = _date_label(now)
+    _text(draw, (MARGIN, y), date_s,
+          _fitting_font(draw, date_s, 40, WIDTH - 2 * MARGIN - 230, bold=True),
+          anchor="lm")
+    _draw_status(draw, now, battery, WIDTH - MARGIN - 5, y)
+    draw.line([(0, HEADER_H), (WIDTH, HEADER_H)], fill=LINE, width=3)
+
+
+def _date_label(now):
+    """'Mittwoch, 02.12.': German weekday regardless of the system locale."""
+    return f"{_WEEKDAYS_LONG[now.weekday()]}, {now.day:02d}.{now.month:02d}."
+
+
+def _draw_status(draw, now, battery, x_right, y_center):
+    """Time of this render, left of the battery indicator (if any).
+
+    Not a clock: it tells when the slide was last refreshed.
+    """
+    if battery is not None:
+        x_right = _draw_battery_indicator(draw, x_right, y_center, *battery) - 16
+    _text(draw, (x_right, y_center), now.strftime("%H:%M"), _font(24),
+          anchor="rm", fill=GREY)
+
+
 # ------------------------------------------------------- current conditions
 
-def _draw_current(draw, now_local, cur, max_w):
-    """Top-left column: date, wind, big temperature, icon + condition label."""
-    date_s = now_local.strftime("%a, %d.%m. %H:%M")
-    _text(draw, (MARGIN, 4), date_s, _fitting_font(draw, date_s, 30, max_w),
-          anchor="la")
+def _draw_current(draw, cur, max_w):
+    """Weather column top: temperature and icon, condition label, wind."""
     if not cur:
         return
+    icon_r = 32
+    temp_s = f"{cur['temp']:.0f}°" if cur["temp"] is not None else "--°"
+    _text(draw, (MARGIN, 122), temp_s,
+          _fitting_font(draw, temp_s, 96, max_w - 2 * icon_r - 20, bold=True),
+          anchor="lm")
+    _draw_symbol_icon(draw, MARGIN + max_w - icon_r - 4, 118, icon_r, cur["sy"])
+
+    label = symbol_label(cur["sy"])
+    font = _fitting_font(draw, label, 28, max_w, step=2)
+    if getattr(font, "size", 0) >= 22:
+        _text(draw, (MARGIN, 190), label, font, anchor="lm")
+        wind_y = 226
+    else:
+        lines = _wrap(draw, label, _font(26), max_w, 2)
+        for line, ly in zip(lines, (182, 212)):
+            _text(draw, (MARGIN, ly), line, _fitting_font(draw, line, 26, max_w),
+                  anchor="lm")
+        wind_y = 244
     if cur["wind"] is not None:
         line = f"Wind {cur['wind']:.0f} km/h"
         if cur["gust"] is not None and cur["gust"] > cur["wind"] + 5:
             line += f", Böen {cur['gust']:.0f}"
-        _text(draw, (MARGIN, 56), line, _fitting_font(draw, line, 30, max_w),
-              anchor="la")
-    temp_s = f"{cur['temp']:.0f}°" if cur["temp"] is not None else "--°"
-    _text(draw, (MARGIN, 195), temp_s,
-          _fitting_font(draw, temp_s, 150, max_w, bold=True), anchor="lm")
-
-    # icon and condition text side by side to save vertical space
-    _draw_symbol_icon(draw, 60, 330, 45, cur["sy"])
-    label = symbol_label(cur["sy"])
-    lx = 120
-    lw = MARGIN + max_w - lx
-    font = _fitting_font(draw, label, 30, lw, step=2)
-    if getattr(font, "size", 0) >= 26:
-        _text(draw, (lx, 330), label, font, anchor="lm")
-        return
-    lines = _wrap(draw, label, _font(30), lw, 2)
-    ys = (330,) if len(lines) == 1 else (312, 350)
-    for line, ly in zip(lines, ys):
-        _text(draw, (lx, ly), line, _fitting_font(draw, line, 30, lw),
-              anchor="lm")
+        _text(draw, (MARGIN, wind_y), line, _fitting_font(draw, line, 24, max_w),
+              anchor="lm", fill=GREY)
 
 
 # ------------------------------------------------------------- hourly graph
 
-GRAPH_L, GRAPH_R = 110, 710  # axis tick labels live in the margins
-GRAPH_TOP, GRAPH_BOTTOM = 410, 560
+GRAPH_L, GRAPH_R = 80, 240  # axis tick labels live left and right of these
+GRAPH_TOP, GRAPH_BOTTOM = 275, 540
+GRID_HOURS = 3  # vertical grid line spacing
 
 
 def _draw_hourly_graph(img, draw, hours):
-    """Next hours along the bottom edge: temperature line and rain bars.
+    """Next hours under the current conditions: temperature line, rain bars.
 
-    Gridded with hourly vertical lines; horizontal lines sit at integer
-    temperatures spaced so the cells are roughly square, and double as the
-    precipitation (mm/h) scale on the right.
+    Gridded with vertical lines every GRID_HOURS hours; horizontal lines sit
+    at integer temperatures, spaced far enough apart for their labels, and
+    double as the precipitation (mm/h) scale on the right.
     """
     graph_h = GRAPH_BOTTOM - GRAPH_TOP
     slot_w = (GRAPH_R - GRAPH_L) / len(hours)
-    f_tick = _font(26)
+    f_tick = _font(22)
 
     def tx(i):
         return GRAPH_L + i * slot_w + slot_w / 2
@@ -136,8 +165,8 @@ def _draw_hourly_graph(img, draw, hours):
         pad = (span - (tmax - tmin)) / 2 + 2
         lo, hi = tmin - pad, tmax + pad
         px_per_deg = graph_h / (hi - lo)
-        # integer-°C lines every k degrees ~= one hour wide: square cells
-        k = max(1, round(slot_w / px_per_deg))
+        # integer-°C lines every k degrees, at least one label height apart
+        k = max(1, math.ceil(26 / px_per_deg))
         spacing = k * px_per_deg
 
         def ty(t):
@@ -163,27 +192,27 @@ def _draw_hourly_graph(img, draw, hours):
             if y > GRAPH_BOTTOM - 16:
                 continue  # too close to the axis to read as a grid line
             draw.line([(GRAPH_L, y), (GRAPH_R, y)], fill=LIGHT_GREY, width=1)
-            _text(draw, (GRAPH_L - 8, y), f"{v}°", f_tick, anchor="rm")
-            if y >= GRAPH_TOP + 32:  # keep clear of the mm/h tag
+            _text(draw, (GRAPH_L - 6, y), f"{v}°", f_tick, anchor="rm")
+            if y >= GRAPH_TOP + 28:  # keep clear of the mm/h tag
                 mm = (GRAPH_BOTTOM - y) / spacing * mm_step
                 mm_s = f"{mm:.1f}" if mm_step < 1 else f"{mm:.0f}"
-                _text(draw, (GRAPH_R + 8, y), mm_s, f_tick, anchor="lm")
+                _text(draw, (GRAPH_R + 6, y), mm_s, f_tick, anchor="lm")
 
         pts = [(tx(i), ty(h["temp"]))
                for i, h in enumerate(hours) if h["temp"] is not None]
         if len(pts) >= 2:
             _draw_smooth_line(img, pts)
 
-    for i in range(len(hours) + 1):
+    for i in range(0, len(hours) + 1, GRID_HOURS):
         x = GRAPH_L + i * slot_w
         draw.line([(x, GRAPH_TOP), (x, GRAPH_BOTTOM)], fill=LIGHT_GREY, width=1)
-    draw.line([(MARGIN, GRAPH_BOTTOM), (WIDTH - MARGIN, GRAPH_BOTTOM)],
+    draw.line([(MARGIN, GRAPH_BOTTOM), (COLUMN_R, GRAPH_BOTTOM)],
               fill=LINE, width=2)
     _text(draw, (GRAPH_R - 4, GRAPH_TOP + 2), "mm/h", f_tick, anchor="rt",
           fill=GREY)
     for i in (0, len(hours) // 2, len(hours) - 1):
         _text(draw, (tx(i), GRAPH_BOTTOM + 4), hours[i]["time"].strftime("%H"),
-              _font(40), anchor="ma")
+              _font(28), anchor="ma")
 
 
 def _draw_smooth_line(img, pts, band=8, ss=4):
@@ -216,13 +245,13 @@ _WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
 
 def render_calendar(draw, box, events, now, qr_url=None):
-    """Render events into the reserved top-right box of the slide.
+    """Render events into the calendar box of the slide.
 
     box is (left, top, right, bottom). Today's events come first as small
-    cards (time + text; past ones greyed out), then tomorrow's if space
-    remains, then future events as date + text rows. A corner square holds
-    the QR code for qr_url (a placeholder when None). Rows that no longer fit
-    are summarised as '+N weitere'.
+    cards (time + text; past ones greyed out), then tomorrow's under
+    'Morgen', then future events as date + text rows under 'Später'. A
+    corner square holds the QR code for qr_url (a placeholder when None).
+    Rows that no longer fit are dropped.
     """
     left, top, right, bottom = box
     if events:
@@ -239,30 +268,21 @@ def render_calendar(draw, box, events, now, qr_url=None):
 
 
 def _draw_event_rows(draw, box, events, now):
-    """Header, card and date rows top-down; overflow becomes '+N weitere'."""
+    """Card, header and date rows top-down; rows that don't fit are dropped."""
     left, top, right, bottom = box
     x = left + CAL_PAD
     qr_left = right - 8 - CAL_QR
     qr_top = bottom - 8 - CAL_QR
 
-    today, tomorrow, later = bucket(events, now)
-    rows = []  # (kind, payload, is_past)
-    if today:
-        rows.append(("header", "Heute", None))
-        rows += [("card", ev, ev.is_past(now)) for ev in today]
-    if tomorrow:
-        rows.append(("header", "Morgen", None))
-        rows += [("card", ev, False) for ev in tomorrow]
-    rows += [("later", ev, None) for ev in later]
-
+    rows = _calendar_rows(events, now)
     row_h = {"header": HEADER_H, "card": CARD_H + CARD_GAP, "later": LATER_H}
     y = top + 8
     limit = bottom - 10
     for i, (kind, payload, past) in enumerate(rows):
         h = row_h[kind]
-        if y + h > limit:
-            _text(draw, (x, y + 2), f"+{len(rows) - i} weitere", _font(24),
-                  anchor="la", fill=LIGHT_GREY)
+        # a header also needs room for its first row
+        need = h + (row_h[rows[i + 1][0]] if kind == "header" else 0)
+        if y + need > limit:
             return
         # rows reaching into the QR corner give way to it
         w = (qr_left - 12 - x) if y + h > qr_top - 6 else right - 10 - x
@@ -273,6 +293,22 @@ def _draw_event_rows(draw, box, events, now):
         else:
             _draw_later_row(draw, x, y + LATER_H / 2, w, payload)
         y += h
+
+
+def _calendar_rows(events, now):
+    """(kind, payload, is_past) rows: today's cards, then headed groups.
+
+    Today needs no header: the slide's date line already names the day.
+    """
+    today, tomorrow, later = bucket(events, now)
+    rows = [("card", ev, ev.is_past(now)) for ev in today]
+    if tomorrow:
+        rows.append(("header", "Morgen", None))
+        rows += [("card", ev, False) for ev in tomorrow]
+    if later:
+        rows.append(("header", "Später", None))
+        rows += [("later", ev, None) for ev in later]
+    return rows
 
 
 def _draw_qr_corner(draw, x0, y0, x1, y1, url):
@@ -357,7 +393,7 @@ def _draw_battery_indicator(draw, x_right, y_center, level, charging):
     """Battery icon plus percentage, right-aligned at (x_right, y_center).
 
     `charging` is True/False/None (None = device did not report it): when
-    True, a bolt is drawn over the fill.
+    True, a bolt is drawn over the fill. Returns the indicator's left x.
     """
     level = max(0, min(100, int(level)))
     w_icon, h_icon, nub = 36, 20, 5
@@ -382,9 +418,9 @@ def _draw_battery_indicator(draw, x_right, y_center, level, charging):
             (cx - 3, cy + 7), (cx + 4, cy - 1), (cx + 0.5, cy - 1),
         ]
         draw.polygon(bolt, fill=BG if fill_w > 10 else GREY)
-    _text(
-        draw, (x0 - 8, y_center), f"{level}%", _font(26), anchor="rm",
-    )
+    label = f"{level}%"
+    _text(draw, (x0 - 8, y_center), label, _font(26), anchor="rm")
+    return x0 - 8 - draw.textlength(label, font=_font(26))
 
 
 # ------------------------------------------------------------ weather icons

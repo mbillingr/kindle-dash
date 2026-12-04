@@ -22,7 +22,7 @@ Repurposing my old Kindle Touch as an e-ink dashboard.
 1. Basic infrastructure — server + display loop (done)
 2. Weather forecast slide (current/min/max, rain, wind, cloud cover, multi-day graph) — done
 3. Calendar slide — events display done (today/tomorrow/future from
-   `events.txt`, rendered in the top-right box) — done
+   `events.txt`, rendered in the right column) — done
 4. QR code → add-event page — done
 
 ## Calendar events
@@ -36,10 +36,12 @@ Events live in a plain text file, one per line, easy to edit with any editor:
 ```
 
 - `#` comments and blank lines are ignored; events before today are not shown.
-- The box shows today's events as small cards (time + text; past ones greyed
-  out), then tomorrow's if space remains, then future events as date + text
-  rows. Overflow is summarised as `+N weitere`. The bottom-right corner shows
-  a QR code that opens the add-event page (below) on a phone.
+- The slide's header shows the date (German weekday), the time of the last
+  render and the battery. The calendar column below it shows today's events
+  as small cards (time + text; past ones greyed out), then tomorrow's under
+  "Morgen", then future events as date + text rows under "Später". Rows that
+  don't fit are left out. The bottom-right corner shows a QR code that opens
+  the add-event page (below) on a phone.
 - Add events from a phone: scan the QR code, or open `http://<pi>:8000/events`
   — a small form (date, optional time, text) that appends a line to the file
   and lists upcoming events. The QR link uses the address the Kindle fetches

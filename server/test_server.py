@@ -16,7 +16,10 @@ from forecast import Forecast, symbol_label  # noqa: E402
 from slide import (  # noqa: E402
     LIGHT_GREY,
     LINE,
+    _calendar_rows,
+    _date_label,
     _draw_battery_indicator,
+    _draw_status,
     render_calendar,
     render_png,
 )
@@ -30,7 +33,7 @@ from events import (  # noqa: E402
 )
 from server import DashHandler, Dashboard, parse_battery  # noqa: E402
 
-from PIL import Image, ImageDraw  # noqa: E402
+from PIL import Image, ImageChops, ImageDraw  # noqa: E402
 
 UTC = timezone.utc
 # Europe/Vienna in December: UTC+1
@@ -281,6 +284,27 @@ class TestBucketing(unittest.TestCase):
         self.assertTrue(ev(1).is_past(NOW))   # yesterday
 
 
+class TestHeader(unittest.TestCase):
+    def test_date_label_uses_german_weekday(self):
+        self.assertEqual(_date_label(NOW), "Mittwoch, 02.12.")
+
+    def test_time_sits_left_of_battery(self):
+        batt = Image.new("L", (300, 40), 255)
+        batt_left = _draw_battery_indicator(ImageDraw.Draw(batt), 295, 20, 50, False)
+        status = Image.new("L", (300, 40), 255)
+        _draw_status(ImageDraw.Draw(status), NOW, (50, False), 295, 20)
+        time_box = ImageChops.difference(batt, status).getbbox()
+        self.assertIsNotNone(time_box)
+        self.assertLess(time_box[2], batt_left)
+
+    def test_time_is_flush_right_without_battery(self):
+        img = Image.new("L", (300, 40), 255)
+        _draw_status(ImageDraw.Draw(img), NOW, None, 295, 20)
+        box = ImageChops.invert(img).getbbox()
+        self.assertIsNotNone(box)
+        self.assertGreater(box[2], 285)
+
+
 class TestCalendarRender(unittest.TestCase):
     BOX = (300, 0, 770, 400)  # the reserved top-right area
 
@@ -289,14 +313,26 @@ class TestCalendarRender(unittest.TestCase):
         render_calendar(ImageDraw.Draw(img), self.BOX, events, now)
         return img
 
+    def test_rows_have_no_today_header_but_later_header(self):
+        today, tomorrow, later = ev(2, 15, "A"), ev(3, None, "B"), ev(10, None, "C")
+        rows = _calendar_rows([today, tomorrow, later], NOW)
+        self.assertEqual(
+            [(kind, p if kind == "header" else p.text) for kind, p, _ in rows],
+            [("card", "A"), ("header", "Morgen"), ("card", "B"),
+             ("header", "Später"), ("later", "C")],
+        )
+
     def test_upcoming_card_has_border(self):
         img = self.render([ev(3, 9, "Frühstück")])  # tomorrow
         # first card row: x = 300+14, y = 8+44, centred vertically
         self.assertEqual(img.getpixel((314, 80)), LINE)
 
     def test_past_card_is_deemphasized(self):
+        # today's cards start at the top, no header: y = 8 .. 8+56
+        upcoming = self.render([ev(2, 15, "Frühstück")])
+        self.assertEqual(upcoming.getpixel((314, 36)), LINE)
         past = self.render([ev(2, 8, "Frühstück")])
-        self.assertEqual(past.getpixel((314, 80)), 255)  # no border
+        self.assertEqual(past.getpixel((314, 36)), 255)  # no border
 
     def test_qr_space_is_reserved(self):
         img = self.render([])
@@ -322,12 +358,13 @@ class TestCalendarRender(unittest.TestCase):
                             qr_url="http://x/events")
         self.assertEqual(img.getpixel((667, 344)), LIGHT_GREY)
 
-    def test_overflow_is_summarised(self):
+    def test_overflow_is_dropped_silently(self):
         many = [ev(2, h) for h in range(8, 20)]
-        few = [ev(2, 9)]
-        self.assertTrue(any(a != b for a, b in
-                            zip(self.render(many).getdata(),
-                                self.render(few).getdata())))
+        fitting = many[:5]  # 5 cards of 56+8 px fit the 400 px box
+        self.assertEqual(list(self.render(many).getdata()),
+                         list(self.render(fitting).getdata()))
+        self.assertNotEqual(list(self.render(many[:4]).getdata()),
+                            list(self.render(fitting).getdata()))
 
     def test_later_events_show_date_not_time(self):
         img = self.render([ev(10, 9, "Später")])
