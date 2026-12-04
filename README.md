@@ -44,7 +44,8 @@ Events live in a plain text file, one per line, easy to edit with any editor:
   the add-event page (below) on a phone.
 - Add events from a phone: scan the QR code, or open `http://<pi>:8000/events`
   — a small form (date, optional time, text) that appends a line to the file
-  and lists upcoming events. The QR link uses the address the Kindle fetches
+  and lists upcoming events, each with a ✕ button to delete it (after a
+  confirmation dialog; removes that line, other lines stay untouched). The QR link uses the address the Kindle fetches
   the slide from (its `Host` header), so it always points at the Pi on the
   local network. No authentication: LAN use only.
 - Location: `--events-file` / `$DASH_EVENTS_FILE` (default `events.txt` in the
@@ -74,7 +75,8 @@ python3 server/server.py
   request (`?batt=NN&charging=0|1`, see `kindle/refresh.sh`); the server
   renders a battery indicator on the slide and lists the last reading on the
   status page.
-- `GET /events`, `POST /events` — mobile add-event form (see Calendar events).
+- `GET /events`, `POST /events`, `POST /events/delete` — mobile add/delete
+  event form (see Calendar events).
 - `GET /healthz` — "ok" when a slide is available.
 - `GET /` — status page: last fetch time, last error, cache TTL, calendar
   events (count, file location, parse warnings).

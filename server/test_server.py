@@ -274,6 +274,59 @@ class TestCalendarAdd(unittest.TestCase):
         self.assertEqual(len(ev.text), MAX_TEXT)
 
 
+class TestCalendarRemove(unittest.TestCase):
+    CONTENT = (
+        "# header\n"
+        "\n"
+        "2026-12-05  9:05 Zahnarzt \n"
+        "Müll kein Datum\n"
+        "2026-12-06 Gartenmarkt\n"
+        "2026-12-06 Gartenmarkt\n"
+        "2026-12-07 10:00 Sport\n"
+    )
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "events.txt")
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(self.CONTENT)
+        self.cal = Calendar(self.path)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def read(self):
+        with open(self.path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_removes_timed_line_despite_whitespace_and_keeps_the_rest(self):
+        ev = self.cal.remove(date(2026, 12, 5), 9 * 60 + 5, "Zahnarzt")
+        self.assertEqual(ev.text, "Zahnarzt")
+        self.assertEqual(self.read(), self.CONTENT.replace(
+            "2026-12-05  9:05 Zahnarzt \n", ""))
+
+    def test_removes_only_first_of_identical_all_day_lines(self):
+        self.cal.remove(date(2026, 12, 6), None, "Gartenmarkt")
+        self.assertEqual(self.read(), self.CONTENT.replace(
+            "2026-12-06 Gartenmarkt\n", "", 1))
+        self.assertEqual([e.text for e in self.cal.refresh()],
+                         ["Zahnarzt", "Gartenmarkt", "Sport"])
+
+    def test_no_match_raises_and_leaves_file_unchanged(self):
+        for d, minute, text in ((date(2026, 12, 7), None, "Sport"),
+                                (date(2026, 12, 7), 11 * 60, "Sport"),
+                                (date(2026, 12, 8), 10 * 60, "Sport"),
+                                (date(2026, 12, 7), 10 * 60, "sport")):
+            with self.assertRaises(ValueError):
+                self.cal.remove(d, minute, text)
+        self.assertEqual(self.read(), self.CONTENT)
+
+    def test_missing_file_is_not_found(self):
+        os.unlink(self.path)
+        with self.assertRaises(ValueError):
+            self.cal.remove(date(2026, 12, 7), 10 * 60, "Sport")
+
+
 class TestBucketing(unittest.TestCase):
     def test_bucket_splits_relative_to_now(self):
         events = [
@@ -608,6 +661,49 @@ class TestEventPage(unittest.TestCase):
             self.assertEqual(resp.status, 400, form)
             self.assertIn('name="viewport"', body)
         self.assertNotIn("2026", self.file_text())
+
+    def delete(self, form):
+        return self.request(
+            "POST", "/events/delete", body=urlencode(form),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+
+    def test_upcoming_events_have_confirmed_delete_forms(self):
+        tomorrow = date.today() + timedelta(days=1)
+        self.post({"date": tomorrow.isoformat(), "time": "09:30",
+                   "text": "Kino <3"})
+        _, body = self.request("GET", "/events")
+        self.assertIn('action="/events/delete"', body)
+        self.assertIn("confirm(", body)
+        self.assertIn(f'type="hidden" name="date" value="{tomorrow}"', body)
+        self.assertIn('type="hidden" name="time" value="09:30"', body)
+        self.assertIn('type="hidden" name="text" value="Kino &lt;3"', body)
+
+    def test_delete_removes_event_and_redirects(self):
+        self.post({"date": "2026-12-24", "time": "18:00", "text": "Bescherung"})
+        self.post({"date": "2026-12-25", "text": "Feiertag"})
+        resp, _ = self.delete({"date": "2026-12-24", "time": "18:00",
+                               "text": "Bescherung"})
+        self.assertEqual(resp.status, 303)
+        self.assertEqual(resp.getheader("Location"), "/events?deleted=1")
+        self.assertEqual(self.file_text(), "2026-12-25 Feiertag\n")
+        self.delete({"date": "2026-12-25", "time": "", "text": "Feiertag"})
+        self.assertEqual(self.file_text(), "")
+        _, body = self.request("GET", "/events?deleted=1")
+        self.assertIn("gelöscht", body)
+
+    def test_delete_unknown_event_is_404(self):
+        self.post({"date": "2026-12-24", "text": "Bescherung"})
+        resp, body = self.delete({"date": "2026-12-24", "text": "Anderes"})
+        self.assertEqual(resp.status, 404)
+        self.assertIn("nicht gefunden", body)
+        self.assertEqual(self.file_text(), "2026-12-24 Bescherung\n")
+
+    def test_delete_invalid_input_is_400(self):
+        for form in ({"date": "24.12.2026", "text": "x"},
+                     {"date": "2026-12-24", "time": "25:00", "text": "x"}):
+            resp, _ = self.delete(form)
+            self.assertEqual(resp.status, 400, form)
 
     def test_dashboard_qr_points_to_event_page_via_host(self):
         self.dash.current = mock.Mock(return_value=b"png")

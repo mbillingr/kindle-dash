@@ -19,6 +19,8 @@ Endpoints:
                          the upcoming events.
   POST /events        -> append the submitted event to the events file and
                          redirect back to the form.
+  POST /events/delete -> remove the submitted event (date, time, text) from
+                         the events file and redirect back to the form.
   GET /healthz        -> "ok" if a slide is available.
   GET /               -> simple status page.
 
@@ -74,7 +76,9 @@ class DashHandler(BaseHTTPRequestHandler):
         if path == "/dashboard.png":
             self.send_dashboard(query)
         elif path == "/events":
-            self.send_event_form(ok="ok=1" in query.split("&"))
+            params = query.split("&")
+            self.send_event_form(ok="ok=1" in params,
+                                 deleted="deleted=1" in params)
         elif path == "/healthz":
             self.send_health()
         elif path == "/":
@@ -83,8 +87,11 @@ class DashHandler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
-        if self.path.partition("?")[0] == "/events":
+        path = self.path.partition("?")[0]
+        if path == "/events":
             self.add_event()
+        elif path == "/events/delete":
+            self.delete_event()
         else:
             self.send_error(404)
 
@@ -151,10 +158,7 @@ class DashHandler(BaseHTTPRequestHandler):
 
     def add_event(self):
         """Handle the form POST: append the event, or re-show the form."""
-        length = int(self.headers.get("Content-Length") or 0)
-        form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
-        values = {k: form.get(k, [""])[-1].strip()
-                  for k in ("date", "time", "text")}
+        values = self._read_form()
         cal = self.dashboard.calendar
         try:
             if cal is None:
@@ -164,13 +168,43 @@ class DashHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self.send_event_form(error=str(exc), values=values, code=400)
             return
+        self._redirect("/events?ok=1")
+
+    def delete_event(self):
+        """Handle a delete button: remove the event, or re-show the form."""
+        values = self._read_form()
+        cal = self.dashboard.calendar
+        try:
+            if cal is None:
+                raise ValueError("kein Kalender konfiguriert")
+            d, minute = parse_form_when(values["date"], values["time"])
+        except ValueError as exc:
+            self.send_event_form(error=str(exc), code=400)
+            return
+        try:
+            cal.remove(d, minute, values["text"])
+        except ValueError:
+            self.send_event_form(error="Termin nicht gefunden", code=404)
+            return
+        self._redirect("/events?deleted=1")
+
+    def _read_form(self):
+        """The POSTed form's date, time and text fields, stripped."""
+        length = int(self.headers.get("Content-Length") or 0)
+        form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
+        return {k: form.get(k, [""])[-1].strip()
+                for k in ("date", "time", "text")}
+
+    def _redirect(self, location):
         self.send_response(303)
-        self.send_header("Location", "/events?ok=1")
+        self.send_header("Location", location)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def send_event_form(self, ok=False, error=None, values=None, code=200):
-        page = event_page(self.dashboard.calendar, ok, error, values or {})
+    def send_event_form(self, ok=False, error=None, values=None, code=200,
+                        deleted=False):
+        page = event_page(self.dashboard.calendar, ok, error, values or {},
+                          deleted)
         self._send(code, "text/html; charset=utf-8", page.encode("utf-8"),
                    no_store=True)
 
@@ -230,12 +264,19 @@ button { width: 100%; margin-top: 20px; padding: 14px; font-size: 20px;
 .msg { padding: 10px; border-radius: 8px; }
 .ok { background: #e3f4e3; } .err { background: #fbe3e3; }
 ul { list-style: none; padding: 0; } li { padding: 6px 0;
-     border-bottom: 1px solid #ddd; } .when { color: #555; }
+     border-bottom: 1px solid #ddd; display: flex; align-items: center; }
+.when { color: #555; } li > span:nth-child(2) { flex: 1; }
+li form { margin: 0; } button.del { width: auto; margin: 0 0 0 8px;
+     padding: 4px 12px; font-size: 18px; background: #ddd; color: #111; }
 """
 
 
-def event_page(calendar, ok=False, error=None, values=None):
-    """The add-event form (German, no JS) followed by upcoming events."""
+def event_page(calendar, ok=False, error=None, values=None, deleted=False):
+    """The add-event form (German) followed by upcoming events.
+
+    Each upcoming event has a delete button; its confirmation dialog is the
+    page's only JS.
+    """
     values = values or {}
     esc = html.escape
     msg = ""
@@ -243,6 +284,8 @@ def event_page(calendar, ok=False, error=None, values=None):
         msg = f'<p class="msg err">Fehler: {esc(error)}</p>'
     elif ok:
         msg = '<p class="msg ok">Termin gespeichert.</p>'
+    elif deleted:
+        msg = '<p class="msg ok">Termin gelöscht.</p>'
     date_v = values.get("date") or date.today().isoformat()
     upcoming = ""
     if calendar is not None:
@@ -250,7 +293,7 @@ def event_page(calendar, ok=False, error=None, values=None):
         items = [e for e in calendar.refresh() if e.date >= today][:20]
         rows = "".join(
             f'<li><span class="when">{esc(format_line(e)[:-len(e.text)])}'
-            f"</span>{esc(e.text)}</li>"
+            f"</span><span>{esc(e.text)}</span>{delete_form(e)}</li>"
             for e in items
         )
         upcoming = f"<h1>Kommende Termine</h1><ul>{rows or '<li>keine</li>'}</ul>"
@@ -273,6 +316,20 @@ def event_page(calendar, ok=False, error=None, values=None):
 </form>
 {upcoming}
 </body></html>"""
+
+
+def delete_form(ev):
+    """The confirmed delete button for one event row on the event page."""
+    esc = html.escape
+    return (
+        '<form method="post" action="/events/delete" '
+        """onsubmit="return confirm('Termin löschen?')">"""
+        f'<input type="hidden" name="date" value="{ev.date.isoformat()}">'
+        f'<input type="hidden" name="time" value="{ev.time_label() or ""}">'
+        f'<input type="hidden" name="text" value="{esc(ev.text)}">'
+        '<button class="del" type="submit" aria-label="löschen">✕</button>'
+        "</form>"
+    )
 
 
 def parse_battery(query):

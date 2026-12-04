@@ -212,6 +212,36 @@ class Calendar:
             fh.write(line + "\n")
         return parsed
 
+    def remove(self, d, minute, text):
+        """Delete the first event line matching (d, minute, text); return it.
+
+        Lines are compared as parsed events, so spacing differences in the
+        file do not matter; all other lines are kept verbatim. Rewrites the
+        file in place (the service user may not own its directory). Raises
+        ValueError when no line matches.
+        """
+        with self._write_lock:
+            try:
+                return self._remove_locked(d, minute, text)
+            except FileNotFoundError:
+                raise ValueError("event not found") from None
+
+    def _remove_locked(self, d, minute, text):
+        with open(self.path, "r+", encoding="utf-8") as fh:
+            lines = fh.read().splitlines(keepends=True)
+            for i, line in enumerate(lines):
+                ev, _ = parse_line(line)
+                if ev is not None and (ev.date, ev.minute, ev.text) == (
+                        d, minute, text):
+                    break
+            else:
+                raise ValueError("event not found")
+            del lines[i]
+            fh.seek(0)
+            fh.write("".join(lines))
+            fh.truncate()
+        return ev
+
 
 def format_line(ev):
     """The events-file line for ev: 'JJJJ-MM-TT [HH:MM] text'."""
