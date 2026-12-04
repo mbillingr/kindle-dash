@@ -29,9 +29,10 @@ BG = 255  # white, e-ink grayscale
 GREY = 80
 LIGHT_GREY = 150
 LINE = 180
+TODAY_FILL = 220  # light tint behind today's upcoming events
 
 # Header strip across the top: date, update time and battery.
-HEADER_H = 64
+HEADER_H = 52
 # Right column used by the calendar, from the header to the bottom edge; the
 # weather column (current conditions over the hourly graph) sits left of it.
 CALENDAR_W = 500
@@ -255,7 +256,7 @@ def _draw_smooth_line(img, pts, band=8, ss=4):
 CAL_QR = 96  # side of the corner square holding the add-event QR code
 CAL_PAD = 14
 CAL_TIME_COL = 96  # width of the time column inside an event card
-HEADER_H, CARD_H, CARD_GAP, LATER_H = 44, 56, 8, 34
+GROUP_HEADER_H, CARD_H, CARD_GAP, LATER_H = 44, 48, 8, 34
 
 _WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
@@ -263,9 +264,9 @@ _WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 def render_calendar(draw, box, events, now, qr_url=None):
     """Render events into the calendar box of the slide.
 
-    box is (left, top, right, bottom). Today's events come first as small
-    cards (time + text; past ones greyed out), then tomorrow's under
-    'Morgen', then future events as date + text rows under 'Später'. A
+    box is (left, top, right, bottom). Today's events come first: upcoming
+    ones as tinted cards (time + text), past ones as compact grey rows. Then
+    tomorrow's cards under 'Morgen', then future events as date + text rows under 'Später'. A
     corner square holds the QR code for qr_url (a placeholder when None).
     Rows that no longer fit are dropped.
     """
@@ -291,10 +292,11 @@ def _draw_event_rows(draw, box, events, now):
     qr_top = bottom - 8 - CAL_QR
 
     rows = _calendar_rows(events, now)
-    row_h = {"header": HEADER_H, "card": CARD_H + CARD_GAP, "later": LATER_H}
+    row_h = {"header": GROUP_HEADER_H, "card": CARD_H + CARD_GAP,
+             "past": LATER_H, "later": LATER_H}
     y = top + 8
     limit = bottom - 10
-    for i, (kind, payload, past) in enumerate(rows):
+    for i, (kind, payload, style) in enumerate(rows):
         h = row_h[kind]
         # a header also needs room for its first row
         need = h + (row_h[rows[i + 1][0]] if kind == "header" else 0)
@@ -305,22 +307,28 @@ def _draw_event_rows(draw, box, events, now):
         if kind == "header":
             _text(draw, (x, y + 4), payload, _font(30, bold=True), anchor="la")
         elif kind == "card":
-            _draw_event_card(draw, x, y, w, CARD_H, payload, past)
+            _draw_event_card(draw, x, y, w, CARD_H, payload, style)
+        elif kind == "past":
+            _draw_past_row(draw, x, y + LATER_H / 2, w, payload)
         else:
             _draw_later_row(draw, x, y + LATER_H / 2, w, payload)
         y += h
 
 
 def _calendar_rows(events, now):
-    """(kind, payload, is_past) rows: today's cards, then headed groups.
+    """(kind, payload, style) rows: today's rows, then headed groups.
 
     Today needs no header: the slide's date line already names the day.
+    Today's past events are compact "past" rows, its upcoming ones cards.
+    style is the card look: "today" (upcoming today) or None (tomorrow's
+    plain card; all other rows).
     """
     today, tomorrow, later = bucket(events, now)
-    rows = [("card", ev, ev.is_past(now)) for ev in today]
+    rows = [("past", ev, None) if ev.is_past(now) else ("card", ev, "today")
+            for ev in today]
     if tomorrow:
         rows.append(("header", "Morgen", None))
-        rows += [("card", ev, False) for ev in tomorrow]
+        rows += [("card", ev, None) for ev in tomorrow]
     if later:
         rows.append(("header", "Später", None))
         rows += [("later", ev, None) for ev in later]
@@ -370,26 +378,45 @@ def _draw_qr_placeholder(draw, x0, y0, x1, y1):
     )
 
 
-def _draw_event_card(draw, x, y, w, h, ev, past):
+def _draw_event_card(draw, x, y, w, h, ev, style):
     """Small card with the time on the left and the text next to it.
 
-    Past events drop the border and go grey so upcoming ones stand out.
+    style "today": light-grey card with black text so today's
+    upcoming events stand out; None: outlined.
     """
-    if not past:
+    if style == "today":
+        draw.rounded_rectangle([x, y, x + w, y + h], radius=10,
+                               fill=TODAY_FILL)
+        time_fill, text_fill, font = 0, 0, _font(26)
+    else:
         draw.rounded_rectangle(
             [x, y, x + w, y + h], radius=10, outline=LINE, width=2,
         )
+        time_fill, text_fill, font = GREY, 0, _font(26)
     _text(
         draw, (x + 16, y + h / 2), ev.time_label() or "–",
-        _font(28, bold=True), anchor="lm", fill=LIGHT_GREY if past else GREY,
+        _font(28, bold=True), anchor="lm", fill=time_fill,
     )
     tx = x + 16 + CAL_TIME_COL
-    font = _font(26)
-    lines = _wrap(draw, ev.text, font, x + w - 16 - tx, 2)
-    ys = (y + h / 2,) if len(lines) == 1 else (y + 15, y + h - 15)
+    max_w = x + w - 16 - tx
+    if draw.textlength(ev.text, font=font) <= max_w:
+        lines, ys = [ev.text], (y + h / 2,)
+    else:  # two lines only fit the card in a smaller font
+        font = _font(22)
+        lines = _wrap(draw, ev.text, font, max_w, 2)
+        ys = (y + h / 2,) if len(lines) == 1 else (y + 12, y + h - 12)
     for line, ly in zip(lines, ys):
-        _text(draw, (tx, ly), line, font, anchor="lm",
-              fill=LIGHT_GREY if past else 0)
+        _text(draw, (tx, ly), line, font, anchor="lm", fill=text_fill)
+
+
+def _draw_past_row(draw, x, y_center, w, ev):
+    """One grey line for an event today that is over, aligned with cards."""
+    _text(draw, (x + 16, y_center), ev.time_label() or "–",
+          _font(26, bold=True), anchor="lm", fill=LIGHT_GREY)
+    tx = x + 16 + CAL_TIME_COL
+    f = _font(26)
+    _text(draw, (tx, y_center), _truncate(draw, ev.text, f, x + w - 16 - tx),
+          f, anchor="lm", fill=LIGHT_GREY)
 
 
 def _draw_later_row(draw, x, y_center, w, ev):

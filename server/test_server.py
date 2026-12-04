@@ -1,4 +1,5 @@
 import http.client
+import io
 import os
 import struct
 import sys
@@ -16,6 +17,7 @@ from forecast import Forecast, symbol_label  # noqa: E402
 from slide import (  # noqa: E402
     LIGHT_GREY,
     LINE,
+    TODAY_FILL,
     _calendar_rows,
     _date_label,
     _draw_battery_indicator,
@@ -305,6 +307,13 @@ class TestHeader(unittest.TestCase):
         self.assertIsNotNone(time_box)
         self.assertLess(time_box[2], batt_left)
 
+    def test_header_rule_sits_at_page_header_height(self):
+        data = render_png(synthetic_forecast())
+        # undo the 90° CW rotation back to the 800x600 landscape canvas
+        img = Image.open(io.BytesIO(data)).transpose(Image.Transpose.ROTATE_90)
+        self.assertEqual(img.getpixel((5, 52)), LINE)
+        self.assertEqual(img.getpixel((5, 44)), 255)
+
     def test_time_is_flush_right_without_battery(self):
         img = Image.new("L", (300, 40), 255)
         _draw_status(ImageDraw.Draw(img), NOW, None, 295, 20)
@@ -335,10 +344,34 @@ class TestCalendarRender(unittest.TestCase):
         # first card row: x = 300+14, y = 8+44, centred vertically
         self.assertEqual(img.getpixel((314, 80)), LINE)
 
+    def test_rows_style_today_upcoming_past_and_tomorrow(self):
+        rows = _calendar_rows([ev(2, 8), ev(2, 15), ev(3, 9)], NOW)
+        self.assertEqual([kind for kind, _, _ in rows],
+                         ["past", "card", "header", "card"])
+        self.assertEqual([style for _, _, style in rows],
+                         [None, "today", None, None])
+
+    def test_past_event_is_a_compact_row(self):
+        img = self.render([ev(2, 8, "Vorbei"), ev(2, 15, "Frühstück")])
+        # the past row is 34 px; the upcoming card starts right below it
+        self.assertEqual(img.getpixel((318, 8 + 34 + 10)), TODAY_FILL)
+        self.assertEqual(img.getpixel((318, 20)), 255)  # no card behind it
+
+    def test_today_upcoming_card_is_tinted(self):
+        img = self.render([ev(2, 15, "Frühstück")])
+        self.assertEqual(img.getpixel((318, 36)), TODAY_FILL)
+        self.assertLess(TODAY_FILL, 255)
+        self.assertGreater(TODAY_FILL, LINE)  # lighter than the outlines
+
+    def test_tomorrow_card_stays_outlined(self):
+        img = self.render([ev(3, 9, "Frühstück")])
+        self.assertEqual(img.getpixel((314, 80)), LINE)
+        self.assertEqual(img.getpixel((318, 80)), 255)  # white interior
+
     def test_past_card_is_deemphasized(self):
         # today's cards start at the top, no header: y = 8 .. 8+56
         upcoming = self.render([ev(2, 15, "Frühstück")])
-        self.assertEqual(upcoming.getpixel((314, 36)), LINE)
+        self.assertEqual(upcoming.getpixel((314, 36)), TODAY_FILL)
         past = self.render([ev(2, 8, "Frühstück")])
         self.assertEqual(past.getpixel((314, 36)), 255)  # no border
 
@@ -367,12 +400,21 @@ class TestCalendarRender(unittest.TestCase):
         self.assertEqual(img.getpixel((667, 344)), LIGHT_GREY)
 
     def test_overflow_is_dropped_silently(self):
-        many = [ev(2, h) for h in range(8, 20)]
-        fitting = many[:5]  # 5 cards of 56+8 px fit the 400 px box
+        many = [ev(2, h) for h in range(11, 23)]  # all still upcoming
+        fitting = many[:6]  # 6 cards of 48+8 px fit the 400 px box
         self.assertEqual(list(self.render(many).getdata()),
                          list(self.render(fitting).getdata()))
-        self.assertNotEqual(list(self.render(many[:4]).getdata()),
+        self.assertNotEqual(list(self.render(many[:5]).getdata()),
                             list(self.render(fitting).getdata()))
+
+    def test_long_title_wraps_inside_the_card(self):
+        long = "Sport mit einem ziemlich langen Titel der umbricht"
+        img = self.render([ev(2, 15, long)])
+        self.assertNotEqual(list(img.getdata()),
+                            list(self.render([ev(2, 15, "Sport")]).getdata()))
+        # nothing below the 48 px card (y = 8 .. 56)
+        below = img.crop((300, 8 + 48 + 2, 770, 290))  # above the QR box
+        self.assertEqual(set(below.getdata()), {255})
 
     def test_later_events_show_date_not_time(self):
         img = self.render([ev(10, 9, "Später")])
