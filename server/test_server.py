@@ -30,6 +30,7 @@ from events import (  # noqa: E402
     MAX_TEXT,
     Calendar,
     Event,
+    battery_events,
     bucket,
     load_events,
     parse_line,
@@ -294,6 +295,36 @@ class TestBucketing(unittest.TestCase):
         self.assertTrue(ev(1).is_past(NOW))   # yesterday
 
 
+class TestBatteryEvents(unittest.TestCase):
+    TODAY = date(2026, 12, 2)
+
+    def assert_reminder_on(self, battery, day):
+        events = battery_events(battery, self.TODAY)
+        self.assertEqual([(e.date, e.minute, e.text) for e in events],
+                         [(day, None, "Akku laden")])
+
+    def test_below_21_is_today(self):
+        self.assert_reminder_on((20, False), self.TODAY)
+        self.assert_reminder_on((0, None), self.TODAY)
+
+    def test_below_30_is_tomorrow(self):
+        tomorrow = self.TODAY + timedelta(days=1)
+        self.assert_reminder_on((21, False), tomorrow)
+        self.assert_reminder_on((29, None), tomorrow)
+
+    def test_no_reminder_when_full_enough_or_unknown(self):
+        self.assertEqual(battery_events((30, False), self.TODAY), [])
+        self.assertEqual(battery_events(None, self.TODAY), [])
+
+    def test_no_reminder_while_charging(self):
+        self.assertEqual(battery_events((10, True), self.TODAY), [])
+
+    def test_below_10_is_urgent(self):
+        self.assertTrue(battery_events((9, False), self.TODAY)[0].urgent)
+        self.assertFalse(battery_events((10, False), self.TODAY)[0].urgent)
+        self.assertFalse(battery_events((25, False), self.TODAY)[0].urgent)
+
+
 class TestHeader(unittest.TestCase):
     def test_date_label_uses_german_weekday(self):
         self.assertEqual(_date_label(NOW), "Mittwoch, 02.12.")
@@ -350,6 +381,16 @@ class TestCalendarRender(unittest.TestCase):
                          ["past", "card", "header", "card"])
         self.assertEqual([style for _, _, style in rows],
                          [None, "today", None, None])
+
+    def test_urgent_event_gets_alert_style(self):
+        urgent = Event(date(2026, 12, 2), None, "Akku laden", urgent=True)
+        rows = _calendar_rows([urgent, ev(2, 15)], NOW)
+        self.assertEqual([style for _, _, style in rows], ["alert", "today"])
+
+    def test_alert_card_is_solid_black(self):
+        urgent = Event(date(2026, 12, 2), None, "Akku laden", urgent=True)
+        img = self.render([urgent])
+        self.assertEqual(img.getpixel((318, 12)), 0)  # filled, not tinted
 
     def test_past_event_is_a_compact_row(self):
         img = self.render([ev(2, 8, "Vorbei"), ev(2, 15, "Frühstück")])
@@ -452,6 +493,23 @@ class TestSlideCacheWithEvents(unittest.TestCase):
                 second = slide.current(None)
                 self.assertEqual(fc.fetch.call_count, 1)
                 self.assertNotEqual(first, second)
+
+    def test_battery_reminder_is_rendered_but_not_stored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "events.txt")
+            today = date.today()
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(f"{today.isoformat()} 09:00 Zahnarzt\n")
+            cal = Calendar(path)
+            slide = Dashboard("T", 48.0, 14.0, ttl_s=3600, calendar=cal)
+            with mock.patch("server.Forecast") as fc, \
+                    mock.patch("server.render_png", return_value=b"png") as r:
+                fc.fetch.return_value = synthetic_forecast(datetime.now(UTC))
+                slide.current((15, False))
+            rendered = r.call_args.kwargs["events"]
+            self.assertEqual([(e.date, e.text) for e in rendered],
+                             [(today, "Akku laden"), (today, "Zahnarzt")])
+            self.assertEqual([e.text for e in cal.events], ["Zahnarzt"])
 
     def test_battery_change_rerenders_without_refetch(self):
         slide = Dashboard("T", 48.0, 14.0, ttl_s=3600)

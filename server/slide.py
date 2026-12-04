@@ -320,11 +320,12 @@ def _calendar_rows(events, now):
 
     Today needs no header: the slide's date line already names the day.
     Today's past events are compact "past" rows, its upcoming ones cards.
-    style is the card look: "today" (upcoming today) or None (tomorrow's
-    plain card; all other rows).
+    style is the card look: "alert" (urgent today), "today" (upcoming
+    today) or None (tomorrow's plain card; all other rows).
     """
     today, tomorrow, later = bucket(events, now)
-    rows = [("past", ev, None) if ev.is_past(now) else ("card", ev, "today")
+    rows = [("past", ev, None) if ev.is_past(now)
+            else ("card", ev, "alert" if ev.urgent else "today")
             for ev in today]
     if tomorrow:
         rows.append(("header", "Morgen", None))
@@ -381,10 +382,16 @@ def _draw_qr_placeholder(draw, x0, y0, x1, y1):
 def _draw_event_card(draw, x, y, w, h, ev, style):
     """Small card with the time on the left and the text next to it.
 
-    style "today": light-grey card with black text so today's
-    upcoming events stand out; None: outlined.
+    style "alert": solid black card, white bold text and a '!' marker, the
+    loudest thing on the slide; "today": light-grey card with black text so
+    today's upcoming events stand out; None: outlined.
     """
-    if style == "today":
+    time_label = ev.time_label() or "–"
+    if style == "alert":
+        draw.rounded_rectangle([x, y, x + w, y + h], radius=10, fill=0)
+        time_fill, text_fill, font = BG, BG, _font(30, bold=True)
+        time_label = "!"
+    elif style == "today":
         draw.rounded_rectangle([x, y, x + w, y + h], radius=10,
                                fill=TODAY_FILL)
         time_fill, text_fill, font = 0, 0, _font(26)
@@ -394,7 +401,7 @@ def _draw_event_card(draw, x, y, w, h, ev, style):
         )
         time_fill, text_fill, font = GREY, 0, _font(26)
     _text(
-        draw, (x + 16, y + h / 2), ev.time_label() or "–",
+        draw, (x + 16, y + h / 2), time_label,
         _font(28, bold=True), anchor="lm", fill=time_fill,
     )
     tx = x + 16 + CAL_TIME_COL

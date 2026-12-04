@@ -38,7 +38,7 @@ from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
-from events import Calendar, format_line
+from events import Calendar, battery_events, format_line
 from forecast import Forecast
 from slide import render_png
 
@@ -313,14 +313,16 @@ class Dashboard:
         """Return the current slide as PNG bytes.
 
         Renders on every call with the given battery state, QR link and the
-        current events; only the forecast is cached (see _forecast). On failure falls
+        current events (plus a low-battery reminder, see battery_events); only the forecast is cached (see _forecast). On failure falls
         back to the last good slide at any age. Raises only when there is
         nothing to serve.
         """
         with self.lock:
             try:
                 fc = self._forecast()
-                events = self.calendar.refresh() if self.calendar else None
+                events = self.calendar.refresh() if self.calendar else []
+                events = sorted(events + battery_events(batt, date.today()),
+                                key=lambda e: e.sort_key)
                 self.png = render_png(fc, battery=batt, events=events,
                                       qr_url=qr_url)
                 self.batt = batt

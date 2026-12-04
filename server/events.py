@@ -11,6 +11,10 @@ any editor (location: --events-file / $DASH_EVENTS_FILE):
 The file is re-read whenever its mtime or size changes, so edits show up on
 the next slide render without restarting the server. Events dated before
 today are ignored at render time.
+
+A low Kindle battery adds an all-day "Akku laden" reminder to the slide (not
+to the file): for tomorrow below 30 %, for today below 21 %, flagged urgent
+below 10 %, none while charging (see battery_events).
 """
 
 import os
@@ -36,12 +40,13 @@ TEMPLATE = """\
 class Event:
     """One calendar entry: a local date, optional minute-of-day, and text."""
 
-    __slots__ = ("date", "minute", "text")
+    __slots__ = ("date", "minute", "text", "urgent")
 
-    def __init__(self, d, minute, text):
+    def __init__(self, d, minute, text, urgent=False):
         self.date = d
         self.minute = minute  # minutes after midnight, or None for all-day
         self.text = text
+        self.urgent = urgent  # drawn as loud as possible on the slide
 
     @property
     def sort_key(self):
@@ -132,6 +137,29 @@ def bucket(events, now):
         [e for e in events if e.date == tomorrow],
         [e for e in events if e.date > tomorrow],
     )
+
+
+CHARGE_TEXT = "Akku laden"
+CHARGE_TOMORROW_BELOW = 30  # battery % below which to charge tomorrow
+CHARGE_TODAY_BELOW = 21  # battery % below which to charge today
+CHARGE_URGENT_BELOW = 10  # battery % below which the reminder is urgent
+
+
+def battery_events(battery, today):
+    """Synthetic 'Akku laden' reminder for a low battery: [] or [Event].
+
+    battery is the Kindle's (level, charging) or None when unreported; no
+    reminder while it is charging.
+    """
+    if battery is None or battery[1]:
+        return []
+    level = battery[0]
+    if level < CHARGE_TODAY_BELOW:
+        return [Event(today, None, CHARGE_TEXT,
+                      urgent=level < CHARGE_URGENT_BELOW)]
+    if level < CHARGE_TOMORROW_BELOW:
+        return [Event(today + timedelta(days=1), None, CHARGE_TEXT)]
+    return []
 
 
 class Calendar:
